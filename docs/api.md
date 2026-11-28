@@ -16,6 +16,8 @@ The two distinct credentials must each be 43–128 URL-safe characters (`A–Z`,
 
 ## Health and authentication
 
+`/api/v1` is the API prefix. See the [runtime guide](runtime.md#api-urls) for the API base URLs by environment.
+
 `GET /health` is public. It returns HTTP 200 with `{"status":"ok"}` after successful startup.
 
 Native clients and Shortcuts send `Authorization: Bearer <provisioned-device-token>` on every capture request. If an authorization header is present, the capture route uses bearer authentication.

@@ -23,7 +23,7 @@ $env:DROPI_DEVICE_TOKEN = & $python -c 'import secrets; print(secrets.token_urls
 $env:DROPI_DB_PATH = './data/dropi.sqlite3'
 $env:DROPI_WEB_ORIGIN = 'http://127.0.0.1:5173'
 $env:DROPI_SECURE_COOKIE = 'false'
-& $python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-access-log
+& $python -m backend.run
 ```
 
 Start the web shell in a second window from the same directory.
@@ -51,3 +51,5 @@ Invoke-RestMethod http://127.0.0.1:5173/health
 ```
 
 See the [disposable PowerShell smoke test](docs/api.md#local-smoke-test) for a manual API check on a separate port and database.
+
+See the [runtime guide](docs/runtime.md) for HTTPS deployment prerequisites, backup and restore, and opt-in LAN debugging.
