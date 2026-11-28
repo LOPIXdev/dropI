@@ -76,3 +76,5 @@ Invoke-RestMethod http://127.0.0.1:5173/health
 See the [disposable PowerShell smoke test](docs/api.md#local-smoke-test) for a manual API check on a separate port and database.
 
 See the [runtime guide](docs/runtime.md) for HTTPS deployment prerequisites, backup and restore, and opt-in LAN debugging.
+
+See the [Android and Wear OS guide](docs/android.md) for the native project, debug APK builds, and speech checks.
