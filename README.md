@@ -1,6 +1,6 @@
 # DropI
 
-DropI is an ADHD-friendly tool for quickly capturing thoughts across devices. S0.1 provides a FastAPI health endpoint and a React and TypeScript web shell.
+DropI is an ADHD-friendly tool for quickly capturing thoughts across devices. The FastAPI service stores private captures in SQLite. The React and TypeScript web shell is available for local development.
 
 ## Windows setup
 
@@ -14,10 +14,16 @@ npm.cmd --prefix web ci
 
 ## Run locally
 
-Start the backend in one PowerShell window from the repository root.
+Start the backend in one PowerShell window from the repository root. These commands generate distinct local credentials for the lifetime of this shell and use an ignored SQLite file. Keep the credential values private.
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+$python = '.\.venv\Scripts\python.exe'
+$env:DROPI_OWNER_SECRET = & $python -c 'import secrets; print(secrets.token_urlsafe(32))'
+$env:DROPI_DEVICE_TOKEN = & $python -c 'import secrets; print(secrets.token_urlsafe(32))'
+$env:DROPI_DB_PATH = './data/dropi.sqlite3'
+$env:DROPI_WEB_ORIGIN = 'http://127.0.0.1:5173'
+$env:DROPI_SECURE_COOKIE = 'false'
+& $python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
 Start the web shell in a second window from the same directory.
@@ -26,7 +32,7 @@ Start the web shell in a second window from the same directory.
 npm.cmd --prefix web run dev
 ```
 
-Open [the web shell](http://127.0.0.1:5173/). Both [direct health](http://127.0.0.1:8000/health) and [health through Vite](http://127.0.0.1:5173/health) return HTTP 200 with `{"status":"ok"}`. Vite also forwards `/api/v1` to the backend for the future capture API. Both ports are local-only. S0.1 requires no `.env` file.
+Open [the web shell](http://127.0.0.1:5173/). Both [direct health](http://127.0.0.1:8000/health) and [health through Vite](http://127.0.0.1:5173/health) return HTTP 200 with `{"status":"ok"}`. Vite forwards `/api/v1` to the backend. Both ports are local-only. The backend reads the process environment. See the [API contract and provisioning instructions](docs/api.md).
 
 ## Checks
 
@@ -44,4 +50,4 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 Invoke-RestMethod http://127.0.0.1:5173/health
 ```
 
-See [foundation decisions](docs/foundation.md) for the planned service and client boundaries.
+See the [disposable PowerShell smoke test](docs/api.md#local-smoke-test) for a manual API check on a separate port and database.
