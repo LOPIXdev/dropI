@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { localTime, sessions, sources, validText, type Capture, type RecordDrop } from './captures'
 import { Icon } from './Icon'
 import type { Queued } from './queue'
@@ -30,6 +31,16 @@ function Entry({ item, edit, remove, onError, connected, edits }: Actions & { it
   const [mode, setMode] = useState<'read' | 'edit' | 'delete'>(edits.has(item.id) ? 'edit' : 'read')
   const [text, setText] = useState(edits.get(item.id) ?? item.text)
   const [busy, setBusy] = useState(false)
+  const editor = useRef<HTMLTextAreaElement>(null)
+  function startEdit() {
+    edits.set(item.id, item.text)
+    // Mount and focus during the tap so iOS Safari can open the software keyboard.
+    flushSync(() => {
+      setText(item.text)
+      setMode('edit')
+    })
+    editor.current?.focus()
+  }
   async function apply() {
     if (busy || !connected) return
     setBusy(true)
@@ -43,10 +54,10 @@ function Entry({ item, edit, remove, onError, connected, edits }: Actions & { it
   }
   return <article className="entry">
     <div className="metadata"><time dateTime={item.captured_at}>{localTime(item.captured_at)}</time><span>{sources[item.source]} · {item.input_type === 'voice' ? 'Voice' : 'Text'}</span><span className="status"><Icon name="check"/>Synced</span></div>
-    {mode === 'edit' ? <label>Edit text<textarea autoFocus value={text} onChange={e => { setText(e.target.value); edits.set(item.id, e.target.value) }} readOnly={!connected || busy}/></label> : <p className="drop-text">{item.text}</p>}
+    {mode === 'edit' ? <label>Edit text<textarea ref={editor} value={text} onChange={e => { setText(e.target.value); edits.set(item.id, e.target.value) }} readOnly={!connected || busy}/></label> : <p className="drop-text">{item.text}</p>}
     <details><summary>Original {item.input_type === 'voice' ? 'transcript' : 'text'}</summary><p className="original">{item.raw_text}</p></details>
     {mode === 'read' ? <div className="entry-actions">
-      <button disabled={!connected} onClick={() => { edits.set(item.id, item.text); setText(item.text); setMode('edit') }}>Edit</button>
+      <button disabled={!connected} onClick={startEdit}>Edit</button>
       <CopyText text={item.text}/>
       <button disabled={!connected} className="destructive" onClick={() => setMode('delete')}>Delete</button>
     </div> : <div className="entry-actions">

@@ -78,3 +78,5 @@ See the [disposable PowerShell smoke test](docs/api.md#local-smoke-test) for a m
 See the [runtime guide](docs/runtime.md) for HTTPS deployment prerequisites, backup and restore, and opt-in LAN debugging.
 
 See the [Android and Wear OS guide](docs/android.md) for the native project, debug APK builds, and speech checks.
+
+See the [iPhone guide](docs/web.md#iphone-safari-and-home-screen) for Safari and Home Screen setup and the [DropI Shortcuts guide](shortcuts/README.md) for text, dictation and pending-file retry.

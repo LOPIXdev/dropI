@@ -120,6 +120,7 @@ try {
   const original = row(raw.trim())
   await original.getByText('Synced', { exact: true }).waitFor()
   await original.getByRole('button', { name: 'Edit', exact: true }).click()
+  assert.equal(await original.getByLabel('Edit text').evaluate(input => input === document.activeElement), true)
   await original.getByLabel('Edit text').fill('Edited browser thought')
   await button('Save changes').click()
   await original.locator('.drop-text').filter({ hasText: 'Edited browser thought' }).waitFor()
