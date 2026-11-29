@@ -2,7 +2,6 @@ package dev.lopix.dropi.mobile
 
 import dev.lopix.dropi.core.CaptureCreate
 import dev.lopix.dropi.core.CaptureDraft
-import dev.lopix.dropi.core.CaptureQueue
 import dev.lopix.dropi.core.CaptureRecord
 import dev.lopix.dropi.core.CaptureSource
 import dev.lopix.dropi.core.InputType
@@ -11,7 +10,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.UUID
 
 internal data class CaptureEditor(
     val draft: CaptureDraft? = null,
@@ -34,28 +32,6 @@ internal fun validText(text: String): Boolean {
     }
     return hasContent
 }
-
-/** Session-only implementation. Its caller serializes operations on the main thread. */
-internal class SessionCaptureQueue : CaptureQueue {
-    private val entries = linkedMapOf<UUID, CaptureCreate>()
-
-    override suspend fun enqueue(capture: CaptureCreate) {
-        require(entries[capture.id].let { it == null || it == capture }) { "Capture ID already queued." }
-        entries[capture.id] = capture
-    }
-
-    override suspend fun pending(): List<CaptureCreate> = entries.values.toList()
-
-    override suspend fun acknowledge(id: UUID) {
-        entries.remove(id)
-    }
-
-    fun discard(id: UUID) {
-        entries.remove(id)
-    }
-}
-
-internal data class PendingCapture(val payload: CaptureCreate, val error: String? = null, val terminal: Boolean = false)
 
 private val captureTime = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ENGLISH)
     .withZone(ZoneId.of("Europe/Istanbul"))

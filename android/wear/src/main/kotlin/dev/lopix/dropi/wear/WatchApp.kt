@@ -57,6 +57,10 @@ internal fun WatchApp(workspace: WatchWorkspace, speak: () -> Unit, type: () -> 
         configuring = false
         workspace.closeConnection()
     }
+    val openConnection = {
+        workspace.openConnection()
+        configuring = true
+    }
     BackHandler(configuring || review != null || active != null) {
         when {
             configuring -> closeConnection()
@@ -69,12 +73,9 @@ internal fun WatchApp(workspace: WatchWorkspace, speak: () -> Unit, type: () -> 
         AppScaffold {
             when {
                 configuring -> ConnectionScreen(workspace, closeConnection)
-                review != null -> ReviewScreen(workspace, review)
+                review != null -> ReviewScreen(workspace, review, openConnection)
                 workspace.inlineText -> InlineTextScreen(workspace)
-                else -> CaptureScreen(workspace, speak, type) {
-                    workspace.openConnection()
-                    configuring = true
-                }
+                else -> CaptureScreen(workspace, speak, type, openConnection)
             }
         }
     }
@@ -83,6 +84,7 @@ internal fun WatchApp(workspace: WatchWorkspace, speak: () -> Unit, type: () -> 
 @Composable
 private fun CaptureScreen(workspace: WatchWorkspace, speak: () -> Unit, type: () -> Unit, connect: () -> Unit) {
     var confirmDiscard by remember { mutableStateOf(false) }
+    var showPending by remember { mutableStateOf(false) }
     val active = workspace.activeInput
     WatchList {
         item { WatchTitle("DropI") }
@@ -94,16 +96,31 @@ private fun CaptureScreen(workspace: WatchWorkspace, speak: () -> Unit, type: ()
             item { NoticeText(WatchNotice("Waiting for input…")) }
             item { SecondaryAction("Cancel") { workspace.endInput(active.type, "Input canceled.") } }
         }
-        if (workspace.pendingCount > 0) {
-            item { CenterText("${workspace.pendingCount} pending · Session only") }
-            if (workspace.retryableCount > 0 && workspace.url != null) {
+        if (workspace.pending.isNotEmpty()) {
+            item { CenterText("${workspace.pending.size} pending · Saved on watch") }
+            workspace.pending.firstNotNullOfOrNull { it.error }?.let { error ->
+                item { NoticeText(WatchNotice(error, true)) }
+            }
+            if (workspace.pending.any { !it.terminal }) {
                 item { SecondaryAction("Retry sync", !workspace.busy, workspace::retryPending) }
+            }
+            item { SecondaryAction(if (showPending) "Hide pending" else "View pending") { showPending = !showPending } }
+            if (showPending) workspace.pending.forEach { drop ->
+                item(key = drop.payload.id.toString()) {
+                    Column {
+                        Transcript(drop.payload.text ?: drop.payload.rawText, "Pending")
+                        if (drop.payload.text != null && drop.payload.text != drop.payload.rawText) {
+                            Transcript(drop.payload.rawText, "Original text")
+                        }
+                        drop.error?.let { NoticeText(WatchNotice(it, true)) }
+                    }
+                }
             }
             if (confirmDiscard) {
                 item { CenterText("Discard pending copies?") }
                 item { SecondaryAction("Discard copies", !workspace.busy) {
                     confirmDiscard = false
-                    workspace.discardPending()
+                    workspace.discardPending(workspace.pending.map { it.payload.id })
                 } }
                 item { SecondaryAction("Keep copies") { confirmDiscard = false } }
             } else {
@@ -115,7 +132,7 @@ private fun CaptureScreen(workspace: WatchWorkspace, speak: () -> Unit, type: ()
 }
 
 @Composable
-private fun ReviewScreen(workspace: WatchWorkspace, review: WatchReview) {
+private fun ReviewScreen(workspace: WatchWorkspace, review: WatchReview, connect: () -> Unit) {
     var editing by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     BackHandler(editing) {
@@ -124,6 +141,7 @@ private fun ReviewScreen(workspace: WatchWorkspace, review: WatchReview) {
     }
     WatchList {
         item { WatchTitle(if (review.input.type == InputType.VOICE) "Review speech" else "Review text") }
+        workspace.notice?.takeIf { it.error }?.let { notice -> item { NoticeText(notice) } }
         if (editing) {
             item {
                 WatchField("Display text", review.text, workspace::changeReview, multiline = true, openKeyboard = true) {
@@ -142,6 +160,7 @@ private fun ReviewScreen(workspace: WatchWorkspace, review: WatchReview) {
             }
             if (!validWatchText(review.text)) item { NoticeText(WatchNotice("Enter 1–10,000 characters.", true)) }
             item { PrimaryAction("Save", workspace::saveReview, !workspace.busy && validWatchText(review.text)) }
+            if (workspace.url == null) item { SecondaryAction("Connection", !workspace.busy, connect) }
             item { SecondaryAction("Edit text", !workspace.busy) { editing = true } }
             if (review.text != review.raw) {
                 item { Transcript(review.raw, if (review.input.type == InputType.VOICE) "Original transcript" else "Original text") }

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import kotlinx.coroutines.flow.first
+import dev.lopix.dropi.nativecapture.QueuedCapture
 
 private val dropColors = lightColorScheme(
     primary = Color(0xFF354C3C), onPrimary = Color.White,
@@ -100,7 +101,7 @@ internal fun DropIApp(
             else -> open(Page.CAPTURE)
         }
     }
-    LaunchedEffect(page, workspace.url) {
+    LaunchedEffect(page, workspace.url, workspace.lastSynced) {
         if (page == Page.INBOX && workspace.url != null) {
             snapshotFlow { workspace.busy }.first { !it }
             workspace.refreshInbox()
@@ -143,7 +144,6 @@ private fun CapturePane(
     copy: (String) -> Unit,
 ) {
     var confirmClear by remember { mutableStateOf(false) }
-    var discard by remember { mutableStateOf<PendingCapture?>(null) }
     val editor = workspace.editor
     val voice = workspace.voice
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -164,6 +164,7 @@ private fun CapturePane(
                 OutlinedTextField(
                     value = editor.text, onValueChange = workspace::changeText,
                     modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 8,
+                    enabled = !workspace.busy,
                     label = { Text(if (editor.original == null) "Your thought" else "Display text") },
                     isError = invalid,
                     supportingText = if (invalid) ({ Text("Enter 1–10,000 characters with some text.") }) else null,
@@ -173,47 +174,55 @@ private fun CapturePane(
                         Text("Save drop")
                     }
                     if (editor.text.isEmpty() && editor.original == null) {
-                        OutlinedButton(onClick = { startSpeech(false) }) { Text("Speak") }
+                        OutlinedButton(onClick = { startSpeech(false) }, enabled = !workspace.busy) { Text("Speak") }
                         if (workspace.offerSystemSpeech) {
                             TextButton(onClick = { startSpeech(true) }) { Text("Use system speech") }
                         }
                     }
                     if (editor.text.isNotEmpty() || editor.original != null) {
-                        TextButton(onClick = { confirmClear = true }) { Text("Clear draft") }
+                        TextButton(onClick = { confirmClear = true }, enabled = !workspace.busy) { Text("Clear draft") }
                     }
                 }
                 if (editor.text.isNotEmpty() || editor.original != null) StatusText("Draft in this session")
                 workspace.voiceError?.let { StatusText(it, error = true) }
             }
-            workspace.captureStatus?.let { StatusText(it, error = it.startsWith("Sync error")) }
+            workspace.captureStatus?.let { StatusText(it, error = it.startsWith("Could not")) }
         }
         if (workspace.url == null && !workspace.busy) {
             TextButton(onClick = onConnect) { Text("Set up a connection to sync") }
         }
-        if (workspace.pending.isNotEmpty()) {
-            SectionTitle("Pending drops")
-            Text("Pending drops are kept in this app session and can be lost if Android closes the process.")
-            if (workspace.url != null && workspace.pending.any { !it.terminal }) {
-                OutlinedButton(onClick = workspace::retryPending, enabled = !workspace.busy) { Text("Retry sync") }
-            }
-            workspace.pending.forEach { pending ->
-                DropPanel {
-                    StatusText(if (pending.error == null) "Pending" else "Sync error", pending.error != null)
-                    Text(pending.payload.text ?: pending.payload.rawText)
-                    pending.error?.let { Text(it) }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { copy(pending.payload.text ?: pending.payload.rawText) }) { Text("Copy pending text") }
-                        if (pending.payload.text != null && pending.payload.text != pending.payload.rawText) {
-                            TextButton(onClick = { copy(pending.payload.rawText) }) { Text("Copy original") }
-                        }
-                        TextButton(onClick = { discard = pending }, enabled = !workspace.busy) { Text("Discard pending copy") }
+        PendingDrops(workspace, copy)
+    }
+    if (confirmClear) ConfirmAction("Clear this draft?", "The text in the editor will be cleared.", "Clear draft",
+        onDismiss = { confirmClear = false }, onConfirm = { confirmClear = false; workspace.clearDraft() })
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PendingDrops(workspace: MobileWorkspace, copy: (String) -> Unit) {
+    if (workspace.pending.isEmpty()) return
+    var discard by remember { mutableStateOf<QueuedCapture?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle("Pending drops")
+        if (workspace.pending.any { !it.terminal }) {
+            OutlinedButton(onClick = workspace::retryPending, enabled = !workspace.busy) { Text("Retry sync") }
+        }
+        workspace.pending.forEach { pending ->
+            DropPanel {
+                StatusText(if (pending.error == null) "Pending" else "Sync error", pending.error != null)
+                Text(displayTime(pending.payload.capturedAt), style = MaterialTheme.typography.labelMedium)
+                Text(pending.payload.text ?: pending.payload.rawText)
+                pending.error?.let { Text(it) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { copy(pending.payload.text ?: pending.payload.rawText) }) { Text("Copy pending text") }
+                    if (pending.payload.text != null && pending.payload.text != pending.payload.rawText) {
+                        TextButton(onClick = { copy(pending.payload.rawText) }) { Text("Copy original") }
                     }
+                    TextButton(onClick = { discard = pending }, enabled = !workspace.busy) { Text("Discard pending copy") }
                 }
             }
         }
     }
-    if (confirmClear) ConfirmAction("Clear this draft?", "The text in the editor will be cleared.", "Clear draft",
-        onDismiss = { confirmClear = false }, onConfirm = { confirmClear = false; workspace.clearDraft() })
     discard?.let { item ->
         ConfirmAction("Discard this pending copy?", "If the server received it, the drop may still appear in the inbox.", "Discard copy",
             onDismiss = { discard = null }, onConfirm = { discard = null; workspace.discardPending(item.payload.id) })
@@ -230,6 +239,7 @@ private fun ConnectionPane(workspace: MobileWorkspace) {
         SectionTitle("Connection")
         DropPanel {
             Text("Use the API URL and device token from your DropI server.")
+            Text("Pending drops are visible with the URL and token that saved them.")
             OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), enabled = !workspace.busy,
                 label = { Text("API URL") }, placeholder = { Text("https://example.com/api/v1") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))

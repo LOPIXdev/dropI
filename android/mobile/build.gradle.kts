@@ -25,6 +25,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    sourceSets.named("test") {
+        java.srcDir(rootProject.file("native/src/sharedTest/kotlin"))
+    }
 }
 
 kotlin {
@@ -33,6 +36,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":native"))
     implementation(platform(libs.compose.bom))
     implementation(libs.activity.compose)
     implementation(libs.compose.foundation)

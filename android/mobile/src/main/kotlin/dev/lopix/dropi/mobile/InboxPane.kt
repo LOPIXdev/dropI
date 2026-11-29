@@ -58,7 +58,8 @@ internal fun InboxPane(
             item { OutlinedButton(onClick = workspace::refreshInbox, enabled = !workspace.busy) { Text("Refresh inbox") } }
             workspace.inboxError?.let { error -> item { StatusText(error, error = true) } }
             if (records == null && workspace.busy) item { StatusText("Loading inbox…") }
-            if (records?.isEmpty() == true) item { Text("No drops yet.") }
+            if (workspace.pending.isNotEmpty()) item { PendingDrops(workspace, copy) }
+            if (records?.isEmpty() == true) item { Text("No synced drops yet.") }
         }
         sessions.forEach { session ->
             val first = session.first()

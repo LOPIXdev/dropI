@@ -8,12 +8,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import dev.lopix.dropi.nativecapture.NativeRuntime
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val runtime by lazy { NativeRuntime.get(applicationContext) }
     private val workspace by viewModels<MobileWorkspace> {
-        viewModelFactory { initializer { MobileWorkspace(KeystoreConnectionStore(applicationContext)) } }
+        viewModelFactory { initializer { MobileWorkspace(runtime.connections, runtime) } }
     }
     private val speech by lazy { AndroidSpeech(this, workspace) }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -33,6 +37,11 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         speech.cancel()
         super.onStop()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch { runtime.resume() }
     }
 
     private fun startSpeech(useSystem: Boolean) {

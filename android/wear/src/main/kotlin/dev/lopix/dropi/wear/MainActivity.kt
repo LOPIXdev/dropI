@@ -10,14 +10,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.wear.input.RemoteInputIntentHelper
 import dev.lopix.dropi.core.InputType
+import dev.lopix.dropi.nativecapture.NativeRuntime
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val runtime by lazy { NativeRuntime.get(applicationContext) }
     private val workspace by viewModels<WatchWorkspace> {
-        viewModelFactory { initializer { WatchWorkspace(KeystoreWatchConnectionStore(applicationContext)) } }
+        viewModelFactory { initializer { WatchWorkspace(runtime.connections, runtime) } }
     }
 
     private val speech = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -44,6 +48,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { WatchApp(workspace, ::speak, ::type) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch { runtime.resume() }
     }
 
     private fun speak() {

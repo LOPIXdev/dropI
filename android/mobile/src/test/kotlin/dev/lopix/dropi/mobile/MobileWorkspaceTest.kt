@@ -5,6 +5,12 @@ import dev.lopix.dropi.core.CaptureDraft
 import dev.lopix.dropi.core.CaptureRecord
 import dev.lopix.dropi.core.CaptureSource
 import dev.lopix.dropi.core.InputType
+import dev.lopix.dropi.nativecapture.ConnectionStore
+import dev.lopix.dropi.nativecapture.DeviceConnection
+import dev.lopix.dropi.nativecapture.FakeOutbox
+import dev.lopix.dropi.nativecapture.QueueFailure
+import dev.lopix.dropi.nativecapture.QueueSnapshot
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -17,11 +23,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -36,39 +39,37 @@ class MobileWorkspaceTest {
     private val raw = "  A thought 💡\n"
 
     @Test
-    fun `typed capture keeps its start across edits and waits for server acknowledgement`() = runTest {
-        exercise(connected = false) { model, server ->
+    fun `local acceptance follows persistence and only an acknowledgement shows Synced`() = runTest {
+        exercise { model, server, outbox ->
+            val owner = DeviceConnection(checkNotNull(model.url), token, true)
             model.changeText("A")
-            assertEquals(CaptureDraft(id, captureTime), model.editor.draft)
+            val started = model.editor.draft
             model.changeText(raw)
+            outbox.enqueueError = IOException("fixture")
             model.saveDraft()
             advanceUntilIdle()
-            assertEquals(0, server.requestCount)
-            assertEquals(raw, model.pending.single().payload.rawText)
-            assertTrue(model.captureStatus.orEmpty().startsWith("Pending"))
-            assertEquals("", model.editor.text)
-
-            model.saveConnection(server.url("/api/v1").toString(), token)
-            advanceUntilIdle()
-            server.enqueue(response(201, record()))
-            model.retryPending()
-            advanceUntilIdle()
-            val request = server.takeRequest()
-            assertEquals("Bearer $token", request.getHeader("Authorization"))
-            val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
-            assertEquals(raw, body.getValue("raw_text").jsonPrimitive.content)
-            assertEquals(captureTime.toString(), body.getValue("captured_at").jsonPrimitive.content)
-            assertEquals(id.toString(), body.getValue("id").jsonPrimitive.content)
-            assertEquals("text", body.getValue("input_type").jsonPrimitive.content)
-            assertFalse(body.containsKey("text"))
             assertTrue(model.pending.isEmpty())
+            assertEquals(raw, model.editor.text)
+            assertTrue(model.captureStatus.orEmpty().startsWith("Could not save"))
+            outbox.enqueueError = null
+            model.saveDraft()
+            advanceUntilIdle()
+            val saved = model.pending.single().payload
+            assertEquals(started?.id, saved.id)
+            assertEquals(started?.capturedAt, saved.capturedAt)
+            assertEquals(raw, saved.rawText)
+            assertEquals("Saved on device · Pending", model.captureStatus)
+            assertEquals("", model.editor.text)
+            assertEquals(0, server.requestCount)
+            outbox.publish(owner, QueueSnapshot(lastSynced = saved.id))
+            advanceUntilIdle()
             assertEquals("Synced", model.captureStatus)
         }
     }
 
     @Test
     fun `fake recognizer callbacks show partial then preserve first final transcript through review`() = runTest {
-        exercise { model, server ->
+        exercise { model, server, _ ->
             val attempt = checkNotNull(model.beginVoice(SpeechEngine.ON_DEVICE))
             model.voicePartial(attempt.draft.id, "A thought")
             assertEquals("A thought", model.voice?.partial)
@@ -80,21 +81,19 @@ class MobileWorkspaceTest {
             assertEquals(raw, model.editor.text)
             model.changeText("Reviewed")
             assertEquals(0, server.requestCount)
-            server.enqueue(response(201, record(text = "Reviewed", voice = true)))
             model.saveDraft()
             advanceUntilIdle()
-            val sent = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
-            assertEquals(raw, sent.getValue("raw_text").jsonPrimitive.content)
-            assertEquals("Reviewed", sent.getValue("text").jsonPrimitive.content)
-            assertEquals("voice", sent.getValue("input_type").jsonPrimitive.content)
-            assertEquals(attempt.draft.id.toString(), sent.getValue("id").jsonPrimitive.content)
-            assertTrue(model.pending.isEmpty())
+            val sent = model.pending.single().payload
+            assertEquals(raw, sent.rawText)
+            assertEquals("Reviewed", sent.text)
+            assertEquals(InputType.VOICE, sent.inputType)
+            assertEquals(attempt.draft.id, sent.id)
         }
     }
 
     @Test
     fun `fake canceled denied and empty speech attempts leave typed capture available`() = runTest {
-        exercise { model, server ->
+        exercise { model, server, _ ->
             val attempt = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM))
             model.voiceFailed(attempt.draft.id, "Canceled")
             model.voiceResult(attempt.draft.id, "Delayed final")
@@ -113,54 +112,24 @@ class MobileWorkspaceTest {
     }
 
     @Test
-    fun `network and auth errors retain the exact request and block changing its destination`() = runTest {
-        exercise { model, server ->
-            server.enqueue(response(200, "[${record()}]"))
-            model.refreshInbox()
-            advanceUntilIdle()
-            assertEquals(1, model.records?.size)
-            server.takeRequest()
-
-            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+    fun `a different token hides pending text and the original token restores it`() = runTest {
+        exercise { model, server, outbox ->
+            val owner = DeviceConnection(checkNotNull(model.url), token, true)
             model.changeText(raw)
             model.saveDraft()
             advanceUntilIdle()
-            val firstRequest = server.takeRequest().body.readUtf8()
-            assertTrue(model.pending.single().error.orEmpty().contains("Could not reach"))
-            val destination = model.url
-            model.saveConnection("https://other.example/api/v1", token)
+            val pending = model.pending.single()
+            outbox.publish(owner, QueueSnapshot(listOf(pending.copy(failure = QueueFailure.AUTH))))
             advanceUntilIdle()
-            assertEquals(destination, model.url)
-            assertTrue(model.settingsStatus.orEmpty().contains("before changing"))
-
-            server.enqueue(response(401, """{"detail":"unauthorized"}"""))
-            model.retryPending()
-            advanceUntilIdle()
-            assertEquals(firstRequest, server.takeRequest().body.readUtf8())
             assertTrue(model.pending.single().error.orEmpty().contains("Access denied"))
-            assertNull(model.records)
-
-            server.enqueue(response(200, record()))
-            model.retryPending()
+            val url = server.url("/api/v1").toString()
+            model.saveConnection(url, "y".repeat(43))
             advanceUntilIdle()
-            assertEquals(firstRequest, server.takeRequest().body.readUtf8())
             assertTrue(model.pending.isEmpty())
-        }
-    }
-
-    @Test
-    fun `server tombstone leaves a terminal pending item available to copy or discard`() = runTest {
-        exercise { model, server ->
-            server.enqueue(response(409, """{"detail":"capture_deleted"}"""))
-            model.changeText(raw)
-            model.saveDraft()
+            model.saveConnection(url, token)
             advanceUntilIdle()
-            assertTrue(model.pending.single().terminal)
             assertEquals(raw, model.pending.single().payload.rawText)
-            model.retryPending()
-            advanceUntilIdle()
-            assertEquals(1, server.requestCount)
-            model.discardPending(id)
+            model.forgetConnection()
             advanceUntilIdle()
             assertTrue(model.pending.isEmpty())
         }
@@ -168,7 +137,7 @@ class MobileWorkspaceTest {
 
     @Test
     fun `inbox edit saves only display text and preserves draft after a failed request`() = runTest {
-        exercise { model, server ->
+        exercise { model, server, _ ->
             server.enqueue(response(200, "[${record()}]"))
             model.refreshInbox()
             advanceUntilIdle()
@@ -228,23 +197,23 @@ class MobileWorkspaceTest {
     }
 
     private suspend fun TestScope.exercise(
-        connected: Boolean = true,
-        test: suspend TestScope.(MobileWorkspace, MockWebServer) -> Unit,
+        test: suspend TestScope.(MobileWorkspace, MockWebServer, FakeOutbox) -> Unit,
     ) {
         MockWebServer().use { server ->
             val dispatcher = StandardTestDispatcher(testScheduler)
             Dispatchers.setMain(dispatcher)
-            val initial = if (connected) DeviceConnection(server.url("/api/v1").toString(), token, true) else null
+            val initial = DeviceConnection(server.url("/api/v1").toString(), token, true)
             val store = object : ConnectionStore {
-                private var connection = initial
+                private var connection: DeviceConnection? = initial
                 override fun load() = connection
                 override fun save(connection: DeviceConnection) { this.connection = connection }
                 override fun forget() { connection = null }
             }
-            val model = MobileWorkspace(store, allowDebugHttp = true, io = dispatcher, beginDraft = { CaptureDraft(id, captureTime) })
+            val outbox = FakeOutbox()
+            val model = MobileWorkspace(store, outbox, allowDebugHttp = true, io = dispatcher, beginDraft = { CaptureDraft(id, captureTime) })
             try {
                 advanceUntilIdle()
-                test(model, server)
+                test(model, server, outbox)
             } finally {
                 model.viewModelScope.cancel()
                 Dispatchers.resetMain()
@@ -254,11 +223,11 @@ class MobileWorkspaceTest {
 
     private fun response(status: Int, body: String = "") = MockResponse().setResponseCode(status).setBody(body)
 
-    private fun record(text: String = raw, voice: Boolean = false) = """
+    private fun record(text: String = raw) = """
         {
             "id":"$id", "raw_text":${Json.encodeToString(raw)}, "text":${Json.encodeToString(text)},
             "captured_at":"$captureTime", "received_at":"$captureTime", "source":"android",
-            "input_type":"${if (voice) "voice" else "text"}"
+            "input_type":"text"
         }
     """.trimIndent()
 

@@ -9,12 +9,19 @@ import dev.lopix.dropi.core.CaptureApi
 import dev.lopix.dropi.core.CaptureApiException
 import dev.lopix.dropi.core.CaptureDraft
 import dev.lopix.dropi.core.CaptureRecord
+import dev.lopix.dropi.nativecapture.ConnectionStore
+import dev.lopix.dropi.nativecapture.DeviceConnection
+import dev.lopix.dropi.nativecapture.Outbox
+import dev.lopix.dropi.nativecapture.QueueFailure
+import dev.lopix.dropi.nativecapture.QueuedCapture
 import java.io.IOException
 import java.net.ProtocolException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -36,13 +43,13 @@ internal data class InboxEdit(val id: UUID, val text: String)
 
 internal class MobileWorkspace(
     private val store: ConnectionStore,
+    private val outbox: Outbox,
     private val allowDebugHttp: Boolean = BuildConfig.DEBUG,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val beginDraft: () -> CaptureDraft = { CaptureDraft.begin() },
 ) : ViewModel() {
-    private val queue = SessionCaptureQueue()
-    private val failures = mutableMapOf<UUID, Pair<String, Boolean>>()
-    private var queuedDestination: String? = null
+    private var connection: DeviceConnection? = null
+    private var queueObserver: Job? = null
     private var client: CaptureApi? = null
 
     var busy by mutableStateOf(false)
@@ -59,7 +66,9 @@ internal class MobileWorkspace(
         private set
     var offerSystemSpeech by mutableStateOf(false)
         private set
-    var pending by mutableStateOf(emptyList<PendingCapture>())
+    var pending by mutableStateOf(emptyList<QueuedCapture>())
+        private set
+    var lastSynced by mutableStateOf<UUID?>(null)
         private set
     var captureStatus by mutableStateOf<String?>(null)
         private set
@@ -79,7 +88,7 @@ internal class MobileWorkspace(
     }
 
     fun changeText(text: String) {
-        if (voice != null) return
+        if (voice != null || busy) return
         val draft = editor.draft ?: if (text.isEmpty()) null else beginDraft()
         editor = editor.copy(draft = draft, text = text)
         captureStatus = null
@@ -93,7 +102,7 @@ internal class MobileWorkspace(
     }
 
     fun beginVoice(engine: SpeechEngine): VoiceAttempt? {
-        if (voice != null || editor.text.isNotEmpty() || editor.original != null) return null
+        if (busy || voice != null || editor.text.isNotEmpty() || editor.original != null) return null
         return VoiceAttempt(beginDraft(), engine).also {
             voice = it
             editor = CaptureEditor()
@@ -135,61 +144,31 @@ internal class MobileWorkspace(
 
     fun saveDraft() = work {
         val payload = editor.payload() ?: return@work
-        queue.enqueue(payload)
-        clearDraft()
-        updatePending()
-        if (client == null) {
-            captureStatus = "Pending in this session."
-        } else {
-            send(pending.filter { it.payload.id == payload.id })
+        val owner = connection
+        if (owner == null) {
+            captureStatus = "Set up Connection to save. Your draft is still open."
+            return@work
+        }
+        queueAction("Could not save on this device. Your draft is still open.") {
+            outbox.enqueue(owner, payload)
+            clearDraft()
+            captureStatus = if (lastSynced == payload.id) "Synced" else "Saved on device · Pending"
         }
     }
 
-    fun retryPending() = work { send(pending.filterNot(PendingCapture::terminal)) }
+    fun retryPending() = work {
+        val owner = connection ?: return@work
+        queueAction("Could not schedule sync. Try again.") {
+            outbox.retry(owner)
+        }
+    }
 
     fun discardPending(id: UUID) = work {
-        queue.discard(id)
-        failures.remove(id)
-        updatePending()
-        captureStatus = "Pending copy discarded."
-    }
-
-    private suspend fun send(items: List<PendingCapture>) {
-        val api = client
-        val destination = url
-        if (api == null || destination == null) {
-            captureStatus = "Set up a connection to sync."
-            return
+        val owner = connection ?: return@work
+        queueAction("Could not discard the pending copy. Try again.") {
+            outbox.discard(owner, listOf(id))
+            captureStatus = "Pending copy discarded."
         }
-        if (items.isEmpty()) return
-        queuedDestination = destination
-        captureStatus = "Syncing…"
-        var failureMessage: String? = null
-        for (item in items) {
-            val capture = item.payload
-            try {
-                val record = withContext(io) { api.create(capture) }
-                queue.acknowledge(capture.id)
-                failures.remove(capture.id)
-                records = records?.let { listOf(record) + it.filterNot { saved -> saved.id == record.id } }
-            } catch (error: IOException) {
-                val terminal = error is CaptureApiException && error.status in setOf(409, 413, 422)
-                val message = apiMessage(error)
-                failureMessage = message
-                failures[capture.id] = message to terminal
-                if (!terminal) break
-            }
-        }
-        updatePending()
-        captureStatus = failureMessage?.let { "Sync error. $it" } ?: "Synced"
-    }
-
-    private suspend fun updatePending() {
-        pending = queue.pending().map { payload ->
-            val failure = failures[payload.id]
-            PendingCapture(payload, failure?.first, failure?.second ?: false)
-        }
-        if (pending.isEmpty()) queuedDestination = null
     }
 
     fun saveConnection(address: String, token: String, onSaved: () -> Unit = {}) = work {
@@ -199,10 +178,6 @@ internal class MobileWorkspace(
             DeviceConnection(destination, token.trim(), allowDebugHttp)
         } catch (error: IllegalArgumentException) {
             settingsStatus = error.message ?: "Check the API URL and device token."
-            return@work
-        }
-        if (queuedDestination != null && destination != queuedDestination) {
-            settingsStatus = "Sync or discard the pending drops before changing the API URL."
             return@work
         }
         storeAction("Could not save the connection. Try again.") {
@@ -216,21 +191,37 @@ internal class MobileWorkspace(
     fun forgetConnection() = work {
         storeAction("Could not remove the saved connection. Try again.") {
             withContext(io) { store.forget() }
-            url = null
-            client = null
-            records = null
-            edit = null
-            inboxError = null
+            connect(null)
             settingsStatus = "Connection removed."
         }
     }
 
-    private fun connect(connection: DeviceConnection) {
-        if (url != connection.url) edit = null
-        client = connection.client()
-        url = connection.url
+    private fun connect(owner: DeviceConnection?) {
+        queueObserver?.cancel()
+        connection = owner
+        client = owner?.client()
+        url = owner?.url
+        edit = null
         records = null
         inboxError = null
+        captureStatus = null
+        pending = emptyList()
+        lastSynced = null
+        if (owner != null) queueObserver = viewModelScope.launch {
+            outbox.observe(owner).catch { captureStatus = "Could not read pending drops." }.collect { snapshot ->
+                val newlyBlocked = pending.none { it.failure == QueueFailure.AUTH } &&
+                    snapshot.pending.any { it.failure == QueueFailure.AUTH }
+                pending = snapshot.pending
+                if (newlyBlocked) {
+                    records = null
+                    inboxError = QueueFailure.AUTH.message
+                }
+                if (snapshot.lastSynced != null && snapshot.lastSynced != lastSynced && pending.isEmpty()) {
+                    captureStatus = "Synced"
+                }
+                lastSynced = snapshot.lastSynced
+            }
+        }
     }
 
     fun refreshInbox() = inboxRequest { api ->
@@ -306,6 +297,16 @@ internal class MobileWorkspace(
             throw error
         } catch (_: Exception) {
             settingsStatus = message
+        }
+    }
+
+    private suspend fun queueAction(message: String, action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            captureStatus = message
         }
     }
 

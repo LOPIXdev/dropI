@@ -1,6 +1,6 @@
 # DropI for Android and Wear OS
 
-Open the `android/` directory as one Gradle project. `:mobile` is the Jetpack Compose phone app (`dev.lopix.dropi.mobile`). `:wear` is the Compose for Wear OS watch app (`dev.lopix.dropi.wear`). Each opens its own launcher activity. The watch declares standalone support and uses the same direct HTTP client as the phone. `:core` is a JVM module for capture payloads, the bearer-authenticated API client, and the durable queue interface.
+Open the `android/` directory as one Gradle project. `:mobile` is the Jetpack Compose phone app (`dev.lopix.dropi.mobile`). `:wear` is the Compose for Wear OS watch app (`dev.lopix.dropi.wear`). Each opens its own launcher activity. The watch declares standalone support and uses the same direct HTTP client as the phone. `:core` contains the Kotlin capture models and bearer-authenticated API client. `:native` shares Android Keystore provisioning, the SQLite outbox, and WorkManager delivery. Each installed app owns its own database, credentials, and work queue.
 
 The phone app supports text and voice capture, connection setup, and the shared inbox. The watch opens directly to voice and text capture and has its own connection setup.
 
@@ -19,7 +19,7 @@ $env:JAVA_HOME = Read-Host 'JDK 17 directory'
 $env:ANDROID_HOME = Read-Host 'Android SDK directory'
 Set-Location android
 .\gradlew.bat --version
-.\gradlew.bat projects :core:test :mobile:testDebugUnitTest :wear:testDebugUnitTest :mobile:assembleDebug :wear:assembleDebug
+.\gradlew.bat projects :core:test :native:testDebugUnitTest :mobile:testDebugUnitTest :wear:testDebugUnitTest :mobile:assembleDebug :wear:assembleDebug
 Get-ChildItem -Path mobile\build\outputs\apk,wear\build\outputs\apk -Filter '*-debug.apk' -File -Recurse |
     Select-Object -ExpandProperty FullName
 ```
@@ -54,21 +54,29 @@ $wearApk = Get-ChildItem wear\build\outputs\apk\debug -Filter '*.apk' -File
 
 The phone uses Android's on-device recognizer when it reports availability. The system recognizer can be used when the device has no on-device service or when the app offers it after a local recognition error. The system recognizer may use a network service. Partial text depends on the recognizer. [Android speech recognizer reference](https://developer.android.com/reference/android/speech/SpeechRecognizer)
 
-Drops pending in the phone app are held in memory. Keep the process open and use **Retry sync** after reconnecting or correcting the token. A retry sends the original ID, timestamp, and payload. Acknowledged drops appear in the Inbox. Copy pending text before closing the app if you need to preserve it. S3.4 adds durable storage and background retry.
+The phone Inbox shows pending local drops alongside the server list. Pending drops can be copied or explicitly discarded. Synced entries are fetched from the API and available for online editing and deletion.
 
 ## Galaxy Watch8 capture checks
 
 1. Install the watch APK over wireless ADB and launch **DropI for Wear OS**. Scroll to **Connection**. Enter the HTTPS API URL ending in `/api/v1` and the case-sensitive device token in the masked field. Use the keyboard's **Done** action to commit each field, then tap **Save connection**. Enter the token privately on the watch, using the keyboard's symbols and uppercase keys as needed. The watch encrypts the saved token with its Android Keystore key.
 2. With the watch on its own Wi-Fi or supported cellular network, turn off Bluetooth and leave the DropI phone app closed. Tap **Speak** and say a disposable phrase. Inspect the final transcript, use **Edit text** to make a small correction, and tap **Save**. Check for **Synced** and verify `wear` and `voice` in the shared Inbox along with both versions of the text. Try **Type** with the watch keyboard. Cancel one attempt and check that it produces no drop. Check that the buttons and longer transcripts stay usable when scrolled on the round screen. [Wear OS standalone networking](https://developer.android.com/training/wearables/data/network-communication)
-3. Turn on airplane mode and make sure the radios are off. Type and save a new disposable thought. Confirm that it stays pending. Reconnect the watch and tap **Retry sync** before closing the app. Check that the Inbox shows one record with the original capture time. To test speech independently of sync, try **Speak** with the radios off and count only a usable final transcript as success. Return to **Type** if recognition fails.
+3. Run the airplane-mode check below with the phone's Bluetooth off and its DropI app closed. For speech, try **Speak** with the radios off and count only a usable final transcript as success. Return to **Type** if recognition fails.
 4. To assign the launcher shortcut, open Samsung **Settings → Buttons and gestures → Home button → Double press** and choose **DropI for Wear OS** if it is listed. Double-press Home to confirm the app opens. [Samsung Galaxy Watch8 button settings](https://www.samsung.com/us/support/answer/ANS10006886/)
 
 **Speak** delegates to the installed Wear OS speech activity in the watch language. The delegated result contains final text. Microphone access is handled by the system activity. **Type** uses the Wear OS text entry activity, with the watch keyboard available directly in DropI if the activity is missing. Corrections use the watch keyboard and keep the original text. Watch8 transcription and offline speech need a physical-device check. [Wear OS voice input](https://developer.android.com/training/wearables/user-input/voice) · [Wear OS text entry](https://developer.android.com/reference/kotlin/androidx/wear/input/RemoteInputIntentHelper)
 
-Pending watch drops live in the current app process. **Synced** means the server acknowledged the drop. Keep the app open until pending drops sync. Durable queuing and background retry belong to S3.4.
+## Native airplane-mode and reconnect check
+
+1. Save **Connection** once on each device. Setup needs the API URL and token and can be completed offline. A draft stays open until the app has a connection configuration to assign it to. Sync any in-memory drops in an S3.2 or S3.3 install before upgrading its APK.
+2. Turn on airplane mode and make sure Wi-Fi, Bluetooth, and cellular data are off. Type a disposable thought and tap **Save**. Check for **Saved on device · Pending** on the phone or **Saved on watch · Pending** on the watch. Force-stop and reopen the app while still offline and confirm the pending text survives. On the watch, scroll to **View pending**.
+3. Put the app in the background normally, then reconnect a usable network. On the watch, keep the phone app closed and use the watch's own Wi-Fi or cellular access. Check the web Inbox for one drop with its original time. Record whether it appeared before opening the native app. If needed, reopen it or tap **Retry sync** and record that result separately. A force-stopped app must be opened again before relying on scheduled work.
+
+SQLite commits the original payload before the app reports **Pending** or hands work to WorkManager. A valid server acknowledgement removes the local payload and records only the last acknowledgement ID for that connection. A lost response is retried with the original UUID and payload. Transient failures use a network constraint and exponential backoff. Authorization failures pause that connection until **Retry sync**. Validation, conflicting IDs, and deleted IDs stay visible without automatic resubmission. WorkManager can defer jobs under Doze, battery restrictions, or other OS scheduling limits. Opening the app reconciles unscheduled pending work. [WorkManager constraints and retry](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work)
+
+Run the SQLite persistence tests on a connected Android device or emulator with `./gradlew.bat :native:connectedDebugAndroidTest` from `android/`.
 
 ## API and local HTTP
 
-`CaptureApiConfig` takes a base URL ending in `/api/v1` and a token provider. On each device, **Connection** stores the token encrypted with a device-local Android Keystore key. Enter a replacement token in the same screen after rotating it on the server. A pending submission stays bound to the URL it was sent to. Sync or discard pending drops before switching the URL. The shared client follows the [capture API contract](api.md), including server ownership of `received_at`.
+`CaptureApiConfig` takes a base URL ending in `/api/v1` and a token provider. On each device, **Connection** stores the token encrypted with a device-local Android Keystore key. Pending rows are scoped to the canonical URL and a fingerprint of its token. Switching or forgetting the connection hides those rows and leaves them on the device. Re-enter the original URL and token to recover them. Sync before rotating a token. If the server already retired the old token, re-enter it locally to recover pending text before switching to the new token. The shared client follows the [capture API contract](api.md), including server ownership of `received_at`.
 
 Release builds require HTTPS. For a disposable local test with a debug build, enter an `http://` API URL on a private IPv4 or loopback destination. On the LAN, use the PC's private IPv4 and the API port, for example `http://<pc-private-ip>:8019/api/v1`. An Android emulator can reach host loopback at `10.0.2.2`. Use disposable credentials and captures for these cleartext tests.

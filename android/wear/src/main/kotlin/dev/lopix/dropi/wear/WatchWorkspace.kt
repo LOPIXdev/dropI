@@ -5,19 +5,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.lopix.dropi.core.CaptureApi
-import dev.lopix.dropi.core.CaptureApiException
-import dev.lopix.dropi.core.CaptureCreate
 import dev.lopix.dropi.core.CaptureDraft
-import dev.lopix.dropi.core.CaptureQueue
 import dev.lopix.dropi.core.CaptureSource
 import dev.lopix.dropi.core.InputType
-import java.io.IOException
-import java.net.ProtocolException
+import dev.lopix.dropi.nativecapture.ConnectionStore
+import dev.lopix.dropi.nativecapture.DeviceConnection
+import dev.lopix.dropi.nativecapture.Outbox
+import dev.lopix.dropi.nativecapture.QueuedCapture
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -40,15 +40,15 @@ internal fun validWatchText(text: String): Boolean {
 }
 
 internal class WatchWorkspace(
-    private val store: WatchConnectionStore,
+    private val store: ConnectionStore,
+    private val outbox: Outbox,
     private val allowDebugHttp: Boolean = BuildConfig.DEBUG,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val beginDraft: () -> CaptureDraft = { CaptureDraft.begin() },
 ) : ViewModel() {
-    private val queue = WatchSessionQueue()
-    private val rejected = mutableSetOf<UUID>()
-    private var queuedDestination: String? = null
-    private var client: CaptureApi? = null
+    private var connection: DeviceConnection? = null
+    private var queueObserver: Job? = null
+    private var lastSynced: UUID? = null
 
     var busy by mutableStateOf(false)
         private set
@@ -70,9 +70,7 @@ internal class WatchWorkspace(
         private set
     var review by mutableStateOf<WatchReview?>(null)
         private set
-    var pendingCount by mutableStateOf(0)
-        private set
-    var retryableCount by mutableStateOf(0)
+    var pending by mutableStateOf(emptyList<QueuedCapture>())
         private set
 
     init {
@@ -131,21 +129,32 @@ internal class WatchWorkspace(
 
     fun saveReview() = work {
         val draft = review?.takeIf { validWatchText(it.text) } ?: return@work
-        val payload = draft.payload()
-        queue.enqueue(payload)
-        review = null
-        updatePending()
-        if (client == null) notice = WatchNotice("Pending on watch")
-        else send(listOf(payload))
+        val owner = connection
+        if (owner == null) {
+            notice = WatchNotice("Set up Connection to save. Your draft is still open.", true)
+            return@work
+        }
+        queueAction("Could not save on watch. Your draft is still open.") {
+            val payload = draft.payload()
+            outbox.enqueue(owner, payload)
+            review = null
+            notice = WatchNotice(if (lastSynced == payload.id) "Synced" else "Saved on watch · Pending")
+        }
     }
 
-    fun retryPending() = work { send(queue.pending().filterNot { it.id in rejected }) }
+    fun retryPending() = work {
+        val owner = connection ?: return@work
+        queueAction("Could not schedule sync. Try again.") {
+            outbox.retry(owner)
+        }
+    }
 
-    fun discardPending() = work {
-        queue.discardAll()
-        rejected.clear()
-        updatePending()
-        notice = WatchNotice("Pending copies discarded.")
+    fun discardPending(ids: List<UUID>) = work {
+        val owner = connection ?: return@work
+        queueAction("Could not discard pending copies. Try again.") {
+            outbox.discard(owner, ids)
+            notice = WatchNotice("Pending copies discarded.")
+        }
     }
 
     fun openConnection() {
@@ -171,13 +180,9 @@ internal class WatchWorkspace(
         connectionNotice = null
         val destination = address.trim().removeSuffix("/")
         val connection = try {
-            WatchConnection(destination, token.trim(), allowDebugHttp)
+            DeviceConnection(destination, token.trim(), allowDebugHttp)
         } catch (error: IllegalArgumentException) {
             connectionNotice = WatchNotice(error.message ?: "Check the URL and token.", error = true)
-            return@work
-        }
-        if (queuedDestination != null && queuedDestination != destination) {
-            connectionNotice = WatchNotice("Sync or discard pending drops before changing the URL.", error = true)
             return@work
         }
         storeAction("Could not save connection.") {
@@ -191,58 +196,28 @@ internal class WatchWorkspace(
     fun forgetConnection(onForgotten: () -> Unit) = work {
         storeAction("Could not remove connection.") {
             withContext(io) { store.forget() }
-            url = null
-            client = null
+            connect(null)
             notice = WatchNotice("Connection removed.")
             onForgotten()
         }
     }
 
-    private fun connect(connection: WatchConnection) {
-        client = connection.client()
-        url = connection.url
+    private fun connect(owner: DeviceConnection?) {
+        queueObserver?.cancel()
+        connection = owner
+        url = owner?.url
         connectionNotice = null
-    }
-
-    private suspend fun send(items: List<CaptureCreate>) {
-        val api = client ?: return
-        if (items.isEmpty()) return
-        queuedDestination = url
-        notice = WatchNotice("Syncing…")
-        var failure: String? = null
-        for (payload in items) {
-            try {
-                withContext(io) { api.create(payload) }
-                queue.acknowledge(payload.id)
-            } catch (error: IOException) {
-                failure = syncError(error)
-                if (error is CaptureApiException && error.status in setOf(409, 413, 422)) {
-                    rejected.add(payload.id)
-                } else {
-                    break
+        pending = emptyList()
+        lastSynced = null
+        if (owner != null) queueObserver = viewModelScope.launch {
+            outbox.observe(owner).catch { notice = WatchNotice("Could not read pending drops.", true) }.collect { snapshot ->
+                pending = snapshot.pending
+                if (snapshot.lastSynced != null && snapshot.lastSynced != lastSynced && pending.isEmpty()) {
+                    notice = WatchNotice("Synced")
                 }
+                lastSynced = snapshot.lastSynced
             }
         }
-        updatePending()
-        notice = failure?.let { WatchNotice(it, error = true) } ?: WatchNotice("Synced")
-    }
-
-    private suspend fun updatePending() {
-        val entries = queue.pending()
-        pendingCount = entries.size
-        retryableCount = entries.count { it.id !in rejected }
-        if (entries.isEmpty()) queuedDestination = null
-    }
-
-    private fun syncError(error: IOException): String = when (error) {
-        is CaptureApiException -> when (error.status) {
-            401, 403 -> "Access denied. Check Connection."
-            409 -> if (error.detail == "capture_deleted") "This drop was deleted." else "Drop ID conflict."
-            413, 422 -> "Server rejected the drop."
-            else -> "Server error. Retry sync."
-        }
-        is ProtocolException -> "Unconfirmed response. Retry sync."
-        else -> "Could not connect. Retry sync."
     }
 
     private suspend fun storeAction(message: String, action: suspend () -> Unit) {
@@ -252,6 +227,16 @@ internal class WatchWorkspace(
             throw error
         } catch (_: Exception) {
             connectionNotice = WatchNotice(message, error = true)
+        }
+    }
+
+    private suspend fun queueAction(message: String, action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            notice = WatchNotice(message, true)
         }
     }
 
@@ -266,23 +251,4 @@ internal class WatchWorkspace(
             }
         }
     }
-}
-
-/** Main-thread queue for the current process. S3.4 will provide durable storage. */
-private class WatchSessionQueue : CaptureQueue {
-    private val entries = linkedMapOf<UUID, CaptureCreate>()
-
-    override suspend fun enqueue(capture: CaptureCreate) {
-        val existing = entries[capture.id]
-        require(existing == null || existing == capture) { "Capture ID already queued." }
-        entries[capture.id] = capture
-    }
-
-    override suspend fun pending(): List<CaptureCreate> = entries.values.toList()
-
-    override suspend fun acknowledge(id: UUID) {
-        entries.remove(id)
-    }
-
-    fun discardAll() = entries.clear()
 }

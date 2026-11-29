@@ -20,6 +20,7 @@ class CaptureApiConfig(
     allowDebugHttp: Boolean = false,
 ) {
     internal val base = requireNotNull(baseUrl.toHttpUrlOrNull()) { "Invalid API base URL." }
+    val canonicalBaseUrl: String get() = base.toString().removeSuffix("/")
 
     init {
         require(base.encodedPath.removeSuffix("/") == "/api/v1" &&

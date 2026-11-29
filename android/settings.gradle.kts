@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "DropI"
-include(":mobile", ":wear", ":core")
+include(":mobile", ":wear", ":core", ":native")
