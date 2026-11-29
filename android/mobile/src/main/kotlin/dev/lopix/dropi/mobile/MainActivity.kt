@@ -1,41 +1,56 @@
 package dev.lopix.dropi.mobile
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 
 class MainActivity : ComponentActivity() {
+    private val workspace by viewModels<MobileWorkspace> {
+        viewModelFactory { initializer { MobileWorkspace(KeystoreConnectionStore(applicationContext)) } }
+    }
+    private val speech by lazy { AndroidSpeech(this, workspace) }
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val attempt = workspace.voice ?: return@registerForActivityResult
+        if (granted) speech.start(attempt)
+        else workspace.voiceFailed(attempt.draft.id, "Microphone access is needed to speak. You can type instead.")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme {
-                Surface(Modifier.fillMaxSize()) {
-                    Column(
-                        modifier = Modifier.safeDrawingPadding().imePadding()
-                            .verticalScroll(rememberScrollState()).padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text("DropI", style = MaterialTheme.typography.headlineMedium)
-                        Text("Capture is coming in the next Android milestone.")
-                        SpeechPanel()
-                    }
-                }
-            }
+            DropIApp(workspace, ::startSpeech, speech::finish, ::cancelSpeech)
         }
+    }
+
+    override fun onStop() {
+        speech.cancel()
+        super.onStop()
+    }
+
+    private fun startSpeech(useSystem: Boolean) {
+        val engine = speech.selectEngine(useSystem)
+        if (engine == null) {
+            workspace.voiceUnavailable()
+            return
+        }
+        val attempt = workspace.beginVoice(engine) ?: return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            speech.start(attempt)
+        } else {
+            permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun cancelSpeech() {
+        speech.cancel()
+        workspace.voice?.let { workspace.voiceFailed(it.draft.id, "Speech canceled. You can type or try again.") }
     }
 }

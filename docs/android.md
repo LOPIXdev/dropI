@@ -2,7 +2,7 @@
 
 Open the `android/` directory as one Gradle project. `:mobile` is the Jetpack Compose phone app (`dev.lopix.dropi.mobile`). `:wear` is the Compose for Wear OS watch app (`dev.lopix.dropi.wear`). Each opens its own launcher activity. The watch declares standalone support and uses the same direct HTTP client as the phone. `:core` is a JVM module for capture payloads, the bearer-authenticated API client, and the durable queue interface.
 
-S3.1 provides launchable shells and a debug speech check. The diagnostic accepts a disposable typed thought and can show a real transcript. Capture submission, native credential provisioning, and durable storage belong to subsequent milestones.
+The phone app supports text and voice capture, connection setup, and the shared inbox. The watch still provides its S3.1 shell and debug speech check.
 
 ## SDK and build tools
 
@@ -19,7 +19,7 @@ $env:JAVA_HOME = Read-Host 'JDK 17 directory'
 $env:ANDROID_HOME = Read-Host 'Android SDK directory'
 Set-Location android
 .\gradlew.bat --version
-.\gradlew.bat projects :core:test :mobile:assembleDebug :wear:assembleDebug
+.\gradlew.bat projects :core:test :mobile:testDebugUnitTest :mobile:assembleDebug :wear:assembleDebug
 Get-ChildItem -Path mobile\build\outputs\apk,wear\build\outputs\apk -Filter '*-debug.apk' -File -Recurse |
     Select-Object -ExpandProperty FullName
 ```
@@ -47,7 +47,16 @@ $wearApk = Get-ChildItem wear\build\outputs\apk\debug -Filter '*.apk' -File
 & $adb -s $watch shell am start -n dev.lopix.dropi.wear/.MainActivity
 ```
 
-## Speech check on each device
+## Phone capture checks
+
+1. Open **Connection** and enter your server's HTTPS URL ending in `/api/v1` and its provisioned device token. Save the connection, then open **Inbox** to verify access. From **Capture**, save a short typed drop and check for **Synced**. Open it in **Inbox**, edit the display text, copy it, and check the unchanged original. Confirm the same drop in the web inbox, then delete the disposable test drop.
+2. From an empty capture editor, tap **Speak**, allow the microphone, and say a disposable phrase in the device language. Note whether partial text appears. After the final transcript arrives, correct **Display text** and save. Open the saved voice drop to confirm that the first final transcript is still the original. Try canceling a second attempt, then type a thought. For the offline speech check, turn on airplane mode, turn off Wi-Fi and Bluetooth, and repeat with a fresh phrase. Only a usable final transcript establishes offline recognition for that device, language, and provider.
+
+The phone uses Android's on-device recognizer when it reports availability. The system recognizer can be used when the device has no on-device service or when the app offers it after a local recognition error. The system recognizer may use a network service. Partial text depends on the recognizer. [Android speech recognizer reference](https://developer.android.com/reference/android/speech/SpeechRecognizer)
+
+Drops pending in the phone app are held in memory. Keep the process open and use **Retry sync** after reconnecting or correcting the token. A retry sends the original ID, timestamp, and payload. Acknowledged drops appear in the Inbox. Copy pending text before closing the app if you need to preserve it. S3.4 adds durable storage and background retry.
+
+## Watch speech diagnostic
 
 1. Launch the debug app online. Note the OS version, requested language tag, and the reported **Default** and **On-device** availability. Say a short disposable phrase with **Test default**. Allow the microphone when prompted. Record whether you saw partial text and whether intelligible final text arrived. The default recognizer can use a network service. On the watch, also try **System speech**. That button opens the Wear OS speech activity and reports its final result or an error. It can be available independently of the direct recognizer. [Wear OS voice input](https://developer.android.com/training/wearables/user-input/voice)
 2. On API 33 or higher, use **Check languages** when offered. The app queries the on-device recognizer if available, otherwise the default service. It shows group counts and tags matching the requested language, including regional variants. The app uses the device locale as a BCP 47 tag. Change the device language and reopen the app to probe another language. An unavailable language report can mean the provider declines the query. On Android 12, test each language directly because the report API is absent. [Android speech recognizer reference](https://developer.android.com/reference/android/speech/SpeechRecognizer)
@@ -56,6 +65,6 @@ $wearApk = Get-ChildItem wear\build\outputs\apk\debug -Filter '*.apk' -File
 
 ## API and local HTTP
 
-`CaptureApiConfig` takes a base URL ending in `/api/v1` and a token provider. Supply the bearer token privately at runtime when native provisioning is implemented. The synchronous client is for a worker thread and uses the [capture API contract](api.md). Start a draft once, keep the UUID and UTC capture instant, and retain the exact create payload for retry. The server owns `received_at`. The queue interface is implemented in S3.4.
+`CaptureApiConfig` takes a base URL ending in `/api/v1` and a token provider. On the phone, **Connection** stores the token encrypted with an Android Keystore key. Supply a replacement token in the same screen after rotating it on the server. A pending submission stays bound to the URL it was sent to. Sync or discard pending drops before switching the URL. The shared client follows the [capture API contract](api.md), including server ownership of `received_at`.
 
-HTTPS is the default. For a disposable local test, the core requires explicit debug HTTP opt-in and a private IPv4 or loopback destination. Android allows cleartext only through the debug manifest. A device on the LAN would use the PC's private IPv4 and the API port, such as `http://<pc-private-ip>:8019/api/v1`. The Android emulator can use `10.0.2.2` to reach host loopback. Use test credentials and data only for cleartext testing. Release manifests disable cleartext and omit the microphone diagnostic and its permission. The S3.1 launch screens do not connect to an API endpoint.
+Release builds require HTTPS. For a disposable local test with a debug build, enter an `http://` API URL on a private IPv4 or loopback destination. On the LAN, use the PC's private IPv4 and the API port, for example `http://<pc-private-ip>:8019/api/v1`. An Android emulator can reach host loopback at `10.0.2.2`. Use disposable credentials and captures for these cleartext tests.
