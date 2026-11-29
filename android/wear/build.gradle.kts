@@ -18,16 +18,12 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    sourceSets.named("debug") {
-        java.srcDir(rootProject.file("speech-debug/src"))
-        manifest.srcFile(rootProject.file("speech-debug/AndroidManifest.xml"))
     }
 }
 
@@ -42,4 +38,9 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.wear.foundation)
     implementation(libs.wear.material3)
+    implementation(libs.wear.input)
+    testImplementation(libs.junit)
+    testImplementation(libs.mockwebserver)
+    testImplementation(libs.serialization.json)
+    testImplementation(libs.coroutines.test)
 }

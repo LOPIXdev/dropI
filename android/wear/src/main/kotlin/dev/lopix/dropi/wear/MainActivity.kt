@@ -1,37 +1,78 @@
 package dev.lopix.dropi.wear
 
+import android.app.Activity
+import android.app.RemoteInput
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
-import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.Text
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.wear.input.RemoteInputIntentHelper
+import dev.lopix.dropi.core.InputType
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme {
-                val diagnosticItems = speechPanelItems()
-                ScalingLazyColumn(
-                    modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    item { Text("DropI", style = MaterialTheme.typography.titleLarge) }
-                    item { Text("Watch capture is coming in a later milestone.", textAlign = TextAlign.Center) }
-                    diagnosticItems()
-                }
-            }
+    private val workspace by viewModels<WatchWorkspace> {
+        viewModelFactory { initializer { WatchWorkspace(KeystoreWatchConnectionStore(applicationContext)) } }
+    }
+
+    private val speech = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        when (result.resultCode) {
+            Activity.RESULT_OK -> workspace.receiveInput(InputType.VOICE, result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull { it.isNotBlank() })
+            Activity.RESULT_CANCELED -> workspace.endInput(InputType.VOICE, "Speech canceled.")
+            RecognizerIntent.RESULT_NO_MATCH -> workspace.endInput(InputType.VOICE, "No speech recognized. Try again or type.", true)
+            RecognizerIntent.RESULT_NETWORK_ERROR -> workspace.endInput(InputType.VOICE, "Speech needs a connection. You can type instead.", true)
+            else -> workspace.endInput(InputType.VOICE, "Speech unavailable. Try again or type.", true)
         }
     }
+
+    private val keyboard = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        when (result.resultCode) {
+            Activity.RESULT_OK -> workspace.receiveInput(InputType.TEXT, result.data?.let {
+                RemoteInput.getResultsFromIntent(it)?.getCharSequence(THOUGHT)?.toString()
+            })
+            Activity.RESULT_CANCELED -> workspace.endInput(InputType.TEXT, "Text entry canceled.")
+            else -> workspace.useInlineText()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { WatchApp(workspace, ::speak, ::type) }
+    }
+
+    private fun speak() {
+        if (!workspace.startInput(InputType.VOICE)) return
+        val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, resources.configuration.locales[0].toLanguageTag())
+        try {
+            speech.launch(request)
+        } catch (_: ActivityNotFoundException) {
+            workspace.endInput(InputType.VOICE, "Speech unavailable. You can type instead.", true)
+        } catch (_: SecurityException) {
+            workspace.endInput(InputType.VOICE, "Could not open speech. You can type instead.", true)
+        }
+    }
+
+    private fun type() {
+        if (!workspace.startInput(InputType.TEXT)) return
+        val request = RemoteInputIntentHelper.createActionRemoteInputIntent()
+        val field = RemoteInput.Builder(THOUGHT).setLabel("Type a thought").setAllowFreeFormInput(true).build()
+        RemoteInputIntentHelper.putRemoteInputsExtra(request, listOf(field))
+        try {
+            keyboard.launch(request)
+        } catch (_: ActivityNotFoundException) {
+            workspace.useInlineText()
+        } catch (_: SecurityException) {
+            workspace.useInlineText()
+        }
+    }
+
+    private companion object { const val THOUGHT = "dropi_thought" }
 }
