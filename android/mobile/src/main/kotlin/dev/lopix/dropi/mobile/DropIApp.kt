@@ -91,6 +91,7 @@ internal fun DropIApp(
     }
     val open: (Page) -> Unit = {
         if (it != page) {
+            if (page == Page.INBOX) workspace.cancelInboxRefresh()
             cancelSpeech()
             focus.clearFocus()
             page = it

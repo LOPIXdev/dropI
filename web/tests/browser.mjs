@@ -12,6 +12,7 @@ import { preview } from 'vite'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const origin = 'http://127.0.0.1:5179'
+const apiPort = process.env.DROPI_TEST_API_PORT ?? '8019'
 const directory = await mkdtemp(join(tmpdir(), 'dropi-browser-'))
 const secret = () => randomBytes(32).toString('base64url')
 const credential = secret()
@@ -20,7 +21,7 @@ let server, service, context
 
 async function startBackend(owner) {
   const python = join(root, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python')
-  const proc = spawn(python, ['-m', 'uvicorn', 'backend.main:app', '--host', '127.0.0.1', '--port', '8019', '--no-access-log'], {
+  const proc = spawn(python, ['-m', 'uvicorn', 'backend.main:app', '--host', '127.0.0.1', '--port', apiPort, '--no-access-log'], {
     cwd: root, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
     env: { ...process.env, DROPI_WEB_ORIGIN: origin, DROPI_SECURE_COOKIE: 'false', DROPI_OWNER_SECRET: owner,
       DROPI_DEVICE_TOKEN: device, DROPI_DB_PATH: join(directory, 'test.sqlite3') },
@@ -31,13 +32,13 @@ async function startBackend(owner) {
     const timer = setTimeout(() => reject(new Error('Timed out starting the test API')), 15000)
     proc.stderr.on('data', chunk => { if (chunk.includes('Uvicorn running on')) { clearTimeout(timer); resolve() } })
     proc.once('error', error => { clearTimeout(timer); reject(error) })
-    proc.once('exit', () => { clearTimeout(timer); reject(new Error('Test API stopped. Check port 8019 and Python dependencies.')) })
+    proc.once('exit', () => { clearTimeout(timer); reject(new Error(`Test API stopped. Check port ${apiPort} and Python dependencies.`)) })
   })
 }
 
 try {
   await startBackend(credential)
-  const target = 'http://127.0.0.1:8019'
+  const target = `http://127.0.0.1:${apiPort}`
   server = await preview({ root: join(root, 'web'), logLevel: 'error', preview: {
     host: '127.0.0.1', port: 5179, strictPort: true, proxy: { '^/api/v1(?:/|\\?|$)': target, '^/health(?:\\?|$)': target },
   } })
@@ -233,8 +234,10 @@ try {
   const deviceDrop = (source, input_type, captured_at, raw_text, display = raw_text) => ({
     id: randomUUID(), source, input_type, captured_at, raw_text, text: display,
   })
+  const longRaw = '  \t' + 'Türkçe İı  العربية 日本語 e\u0301 🧪\n\n'.repeat(300) + 'END OF ORIGINAL  \n'
+  const longDisplay = '  Edited on the web\n' + 'Çeşitli  Ελληνικά 한국어 n\u0303 🌿\n\t'.repeat(300) + 'END OF DISPLAY \t\n'
   const ios = deviceDrop('ios_shortcut', 'voice', '2026-01-01T11:49:59.999999+03:00', 'iOS integration thought')
-  const phone = deviceDrop('android', 'voice', '2026-01-01T12:10:00.000001+03:00', '  Android raw transcript\n', 'Android reviewed thought')
+  const phone = deviceDrop('android', 'voice', '2026-01-01T12:10:00.000001+03:00', longRaw, 'Android reviewed thought')
   const wear = deviceDrop('wear', 'text', '2026-01-01T12:00:00.000001+03:00', 'Wear integration thought')
   for (const [method, path, body] of [
     ['GET', '', undefined], ['POST', '', phone], ['PATCH', `/${phone.id}`, { text: 'Unauthenticated edit' }],
@@ -248,7 +251,7 @@ try {
   for (const drop of [ios, phone, wear]) assert.equal((await send('POST', '', drop)).status, 201)
   await page.reload()
   await button('Inbox').click()
-  const phoneRow = row(phone.text)
+  const phoneRow = row('END OF ORIGINAL')
   const sameSession = page.locator('.cluster').filter({ has: phoneRow })
   await phoneRow.getByText('Android · Voice').waitFor()
   await row(wear.text).getByText('Wear OS · Text').waitFor()
@@ -260,14 +263,41 @@ try {
   const deviceRecords = (await records()).filter(item => [phone.id, wear.id, ios.id].includes(item.id))
   assert.deepEqual(deviceRecords.map(item => item.id), [phone.id, wear.id, ios.id])
   await phoneRow.getByRole('button', { name: 'Edit', exact: true }).click()
-  await phoneRow.getByLabel('Edit text').fill('Edited on the web')
+  const longEditor = phoneRow.getByLabel('Edit text')
+  await longEditor.fill(longDisplay)
+  assert.ok(await longEditor.inputValue() === longDisplay, 'Edited input differs from the fixture')
   await button('Save changes').click()
   const editedPhone = row('Edited on the web')
   await editedPhone.locator('summary').click()
-  assert.equal(await editedPhone.locator('.original').textContent(), phone.raw_text)
+  assert.ok(await editedPhone.locator('.original').textContent() === longRaw, 'Original transcript differs from the fixture')
+  async function checkLongCopy(control, expected) {
+    const clipboardProbe = await page.evaluateHandle(() => {
+      const clipboard = navigator.clipboard
+      const writeText = clipboard.writeText.bind(clipboard)
+      let written
+      clipboard.writeText = text => { written = text; return writeText(text) }
+      return { written: () => written, restore: () => { delete clipboard.writeText } }
+    })
+    try {
+      await control.click()
+      await control.locator('..').getByRole('status').filter({ hasText: 'Copied.' }).waitFor()
+      assert.ok(await clipboardProbe.evaluate(probe => probe.written()) === expected, 'Clipboard API input differs from the full text')
+      const copied = await page.evaluate(() => navigator.clipboard.readText())
+      // Chromium on Windows can return the platform's CRLF representation of plain text.
+      const windowsText = process.platform === 'win32' && copied === expected.replace(/\r?\n/g, '\r\n')
+      assert.ok(copied === expected || windowsText, 'Platform clipboard differs from the full text')
+    } finally {
+      await clipboardProbe.evaluate(probe => probe.restore())
+      await clipboardProbe.dispose()
+    }
+  }
+  await checkLongCopy(editedPhone.getByRole('button', { name: 'Copy', exact: true }), longDisplay)
+  const expectedInbox = (await records()).map(item => item.text).join('\n\n')
+  await checkLongCopy(button('Copy inbox'), expectedInbox)
+  console.log('PASS long multilingual input to Chromium clipboard, platform readback for Copy and Copy inbox, and exact original transcript rendering.')
   const replay = await send('POST', '', phone)
   assert.equal(replay.status, 200)
-  assert.deepEqual(await replay.json(), { ...deviceRecords[0], text: 'Edited on the web' })
+  assert.deepEqual(await replay.json(), { ...deviceRecords[0], text: longDisplay })
   await editedPhone.getByRole('button', { name: 'Delete', exact: true }).click()
   await button('Delete permanently').click()
   await editedPhone.waitFor({ state: 'detached' })

@@ -20,11 +20,13 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -239,6 +241,113 @@ class MobileWorkspaceTest {
     }
 
     @Test
+    fun `first inbox GET recovers from a disconnected response within one refresh`() = runTest {
+        exercise { model, server, _ ->
+            server.enqueue(disconnect())
+            server.enqueue(response(200, "[${record()}]"))
+
+            model.refreshInbox()
+            advanceUntilIdle()
+
+            assertEquals(2, server.requestCount)
+            assertEquals(id, model.records?.single()?.id)
+            assertNull(model.inboxError)
+            assertFalse(model.busy)
+            repeat(2) {
+                val request = server.takeRequest()
+                assertEquals("GET", request.method)
+                assertEquals("/api/v1/captures", request.path)
+            }
+        }
+    }
+
+    @Test
+    fun `two broken inbox responses keep same connection records and show a refresh error`() = runTest {
+        exercise { model, server, _ ->
+            server.enqueue(response(200, "[${record()}]"))
+            model.refreshInbox()
+            advanceUntilIdle()
+            val previous = checkNotNull(model.records)
+
+            repeat(2) { server.enqueue(disconnect()) }
+            model.refreshInbox()
+            advanceUntilIdle()
+            assertEquals(3, server.requestCount)
+            assertEquals(previous, model.records)
+            assertEquals("Could not reach the API. Check your connection and try again.", model.inboxError)
+            assertFalse(model.busy)
+
+            server.enqueue(response(200, "[]"))
+            model.refreshInbox()
+            advanceUntilIdle()
+            assertEquals(4, server.requestCount)
+            assertTrue(checkNotNull(model.records).isEmpty())
+            assertNull(model.inboxError)
+        }
+    }
+
+    @Test
+    fun `leaving inbox cancels the scheduled retry before changing credentials`() = runTest {
+        exercise { model, server, _ ->
+            server.enqueue(response(200, "[${record()}]"))
+            model.refreshInbox()
+            advanceUntilIdle()
+            assertEquals(id, model.records?.single()?.id)
+
+            server.enqueue(disconnect())
+            server.enqueue(response(200, "[]"))
+            model.refreshInbox()
+            runCurrent()
+            assertEquals(2, server.requestCount)
+            assertTrue(model.busy)
+            model.cancelInboxRefresh()
+            advanceUntilIdle()
+            assertEquals(2, server.requestCount)
+            assertFalse(model.busy)
+
+            model.saveConnection(checkNotNull(model.url), "y".repeat(43))
+            advanceUntilIdle()
+            assertNull(model.records)
+            assertNull(model.inboxError)
+            model.refreshInbox()
+            advanceUntilIdle()
+            assertEquals(3, server.requestCount)
+            assertTrue(checkNotNull(model.records).isEmpty())
+        }
+    }
+
+    @Test
+    fun `invalid responses are not retried and an auth rejection clears previous records`() = runTest {
+        exercise { model, server, _ ->
+            server.enqueue(response(200, "[${record()}]"))
+            model.refreshInbox()
+            advanceUntilIdle()
+
+            server.enqueue(response(200, "invalid JSON"))
+            model.refreshInbox()
+            advanceUntilIdle()
+            assertEquals(2, server.requestCount)
+            assertEquals(id, model.records?.single()?.id)
+            assertTrue(model.inboxError.orEmpty().startsWith("Could not verify"))
+
+            server.enqueue(response(422, """{"detail":"invalid_request"}"""))
+            model.refreshInbox()
+            advanceUntilIdle()
+            assertEquals(3, server.requestCount)
+            assertEquals(id, model.records?.single()?.id)
+
+            model.startEdit(checkNotNull(model.records).single())
+            server.enqueue(response(401, """{"detail":"unauthorized"}"""))
+            model.refreshInbox()
+            advanceUntilIdle()
+            assertEquals(4, server.requestCount)
+            assertNull(model.records)
+            assertNull(model.edit)
+            assertTrue(model.inboxError.orEmpty().startsWith("Access denied"))
+        }
+    }
+
+    @Test
     fun `inbox edit saves only display text and preserves draft after a failed request`() = runTest {
         exercise { model, server, _ ->
             server.enqueue(response(200, "[${record()}]"))
@@ -247,12 +356,13 @@ class MobileWorkspaceTest {
             val original = checkNotNull(model.records).single()
             model.startEdit(original)
             model.changeEdit("Edited")
-            server.enqueue(response(500))
+            server.enqueue(disconnect())
             model.saveEdit(original)
             advanceUntilIdle()
+            assertEquals(2, server.requestCount)
             assertEquals("Edited", model.edit?.text)
             assertEquals(raw, model.records?.single()?.rawText)
-            assertTrue(model.inboxError.orEmpty().contains("Try again"))
+            assertEquals("Could not reach the API. Check your connection and try again.", model.inboxError)
 
             server.enqueue(response(200, record(text = "Edited")))
             model.saveEdit(original)
@@ -329,6 +439,8 @@ class MobileWorkspaceTest {
     }
 
     private fun response(status: Int, body: String = "") = MockResponse().setResponseCode(status).setBody(body)
+
+    private fun disconnect() = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
 
     private fun record(text: String = raw) = """
         {

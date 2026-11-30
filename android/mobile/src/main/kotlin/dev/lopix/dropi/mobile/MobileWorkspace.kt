@@ -14,13 +14,21 @@ import dev.lopix.dropi.nativecapture.DeviceConnection
 import dev.lopix.dropi.nativecapture.Outbox
 import dev.lopix.dropi.nativecapture.QueueFailure
 import dev.lopix.dropi.nativecapture.QueuedCapture
+import java.io.EOFException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.ProtocolException
+import java.net.SocketException
 import java.util.UUID
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,6 +64,7 @@ internal class MobileWorkspace(
 ) : ViewModel() {
     private var connection: DeviceConnection? = null
     private var queueObserver: Job? = null
+    private var inboxRefresh: Job? = null
     private var client: CaptureApi? = null
     private var voiceRound = 0L
 
@@ -232,7 +241,9 @@ internal class MobileWorkspace(
                     snapshot.pending.any { it.failure == QueueFailure.AUTH }
                 pending = snapshot.pending
                 if (newlyBlocked) {
+                    cancelInboxRefresh()
                     records = null
+                    edit = null
                     inboxError = QueueFailure.AUTH.message
                 }
                 if (snapshot.lastSynced != null && snapshot.lastSynced != lastSynced && pending.isEmpty()) {
@@ -243,8 +254,30 @@ internal class MobileWorkspace(
         }
     }
 
-    fun refreshInbox() = inboxRequest { api ->
-        records = withContext(io) { api.list() }
+    fun refreshInbox() {
+        if (busy || client == null) return
+        // Enter the busy/finally block before exposing a cancellable job to the UI.
+        inboxRefresh = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            busy = true
+            try {
+                runInboxRequest { api ->
+                    records = try {
+                        withContext(io) { api.list() }
+                    } catch (error: IOException) {
+                        if (!error.isInterruptedInboxRead()) throw error
+                        delay(300L)
+                        withContext(io) { api.list() }
+                    }
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun cancelInboxRefresh() {
+        inboxRefresh?.cancel()
+        inboxRefresh = null
     }
 
     fun startEdit(record: CaptureRecord) {
@@ -281,12 +314,24 @@ internal class MobileWorkspace(
     fun clearInboxError() { inboxError = null }
 
     private fun inboxRequest(action: suspend (CaptureApi) -> Unit) = work {
-        val api = client ?: return@work
+        runInboxRequest(action)
+    }
+
+    private suspend fun runInboxRequest(action: suspend (CaptureApi) -> Unit) {
+        val api = client ?: return
         inboxError = null
         try {
             action(api)
         } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
             inboxError = apiMessage(error)
+        }
+    }
+
+    private fun IOException.isInterruptedInboxRead(): Boolean = when (this) {
+        is CaptureApiException, is ProtocolException, is SSLException -> false
+        else -> generateSequence<Throwable>(this) { it.cause }.any { cause ->
+            cause is SocketException || cause is InterruptedIOException || cause is EOFException
         }
     }
 
@@ -295,8 +340,8 @@ internal class MobileWorkspace(
             return when (error.status) {
                 401, 403 -> {
                     records = null
-                    inboxError = "Access denied. Check the device token in Connection."
-                    checkNotNull(inboxError)
+                    edit = null
+                    "Access denied. Check the device token in Connection."
                 }
                 404 -> "This drop is no longer in the inbox. Refresh to update the list."
                 409 -> if (error.detail == "capture_deleted") "This drop was deleted on the server."
