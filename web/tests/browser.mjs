@@ -1,7 +1,7 @@
 // Run after the production build, from web/ via npm run test:browser.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -178,7 +178,11 @@ try {
   await row(localText).getByText('Synced', { exact: true }).waitFor()
   assert.equal(attempts.length, 2)
   assert.deepEqual(attempts[0], attempts[1])
-  assert.equal((await records()).length, 1)
+  const reconciled = await records()
+  assert.equal(reconciled.length, 1)
+  assert.deepEqual([reconciled[0].id, reconciled[0].raw_text, reconciled[0].source, reconciled[0].input_type],
+    [attempts[0].id, localText, 'web', 'text'])
+  assert.equal(Date.parse(reconciled[0].captured_at), Date.parse(attempts[0].captured_at))
   assert.equal(await row(localText).count(), 1)
   await page.unroute(apiRoute)
   console.log('PASS offline reload, shell-only cache, lost acknowledgement, identical payload retry, single reconciled record.')
@@ -221,10 +225,64 @@ try {
   assert.equal((await records()).filter(item => item.raw_text === held).length, 1)
   console.log('PASS 503 retention, expiry and draft recovery, logout retention, owner isolation, startup replay.')
 
+  const endpoint = `${origin}/api/v1/captures`
+  const bearer = { Authorization: `Bearer ${device}`, 'Content-Type': 'application/json' }
+  const send = (method, path = '', body, headers = bearer) => fetch(endpoint + path, {
+    method, headers, body: JSON.stringify(body),
+  })
+  const deviceDrop = (source, input_type, captured_at, raw_text, display = raw_text) => ({
+    id: randomUUID(), source, input_type, captured_at, raw_text, text: display,
+  })
+  const ios = deviceDrop('ios_shortcut', 'voice', '2026-01-01T11:49:59.999999+03:00', 'iOS integration thought')
+  const phone = deviceDrop('android', 'voice', '2026-01-01T12:10:00.000001+03:00', '  Android raw transcript\n', 'Android reviewed thought')
+  const wear = deviceDrop('wear', 'text', '2026-01-01T12:00:00.000001+03:00', 'Wear integration thought')
+  for (const [method, path, body] of [
+    ['GET', '', undefined], ['POST', '', phone], ['PATCH', `/${phone.id}`, { text: 'Unauthenticated edit' }],
+    ['DELETE', `/${phone.id}`, undefined],
+  ]) {
+    const response = await send(method, path, body, { 'Content-Type': 'application/json' })
+    assert.equal(response.status, 401)
+    assert.deepEqual(await response.json(), { detail: 'unauthorized' })
+    assert.equal(response.headers.get('Cache-Control'), 'no-store')
+  }
+  for (const drop of [ios, phone, wear]) assert.equal((await send('POST', '', drop)).status, 201)
+  await page.reload()
+  await button('Inbox').click()
+  const phoneRow = row(phone.text)
+  const sameSession = page.locator('.cluster').filter({ has: phoneRow })
+  await phoneRow.getByText('Android · Voice').waitFor()
+  await row(wear.text).getByText('Wear OS · Text').waitFor()
+  await row(ios.text).getByText('iOS Shortcut · Voice').waitFor()
+  assert.equal(await sameSession.locator('.entry').count(), 2)
+  assert.deepEqual(await sameSession.locator('.drop-text').allTextContents(), [phone.text, wear.text])
+  assert.equal(await phoneRow.locator('time').getAttribute('datetime'), '2026-01-01T09:10:00.000001Z')
+  assert.match(await phoneRow.locator('time').innerText(), /12:10/)
+  const deviceRecords = (await records()).filter(item => [phone.id, wear.id, ios.id].includes(item.id))
+  assert.deepEqual(deviceRecords.map(item => item.id), [phone.id, wear.id, ios.id])
+  await phoneRow.getByRole('button', { name: 'Edit', exact: true }).click()
+  await phoneRow.getByLabel('Edit text').fill('Edited on the web')
+  await button('Save changes').click()
+  const editedPhone = row('Edited on the web')
+  await editedPhone.locator('summary').click()
+  assert.equal(await editedPhone.locator('.original').textContent(), phone.raw_text)
+  const replay = await send('POST', '', phone)
+  assert.equal(replay.status, 200)
+  assert.deepEqual(await replay.json(), { ...deviceRecords[0], text: 'Edited on the web' })
+  await editedPhone.getByRole('button', { name: 'Delete', exact: true }).click()
+  await button('Delete permanently').click()
+  await editedPhone.waitFor({ state: 'detached' })
+  const deletedReplay = await send('POST', '', phone)
+  assert.equal(deletedReplay.status, 409)
+  assert.deepEqual(await deletedReplay.json(), { detail: 'capture_deleted' })
+  assert.equal((await records()).some(item => item.id === phone.id), false)
+  console.log('PASS bearer device payloads in the owner inbox, provenance, UTC/Istanbul time, session boundary, immutable original, edit replay and tombstone.')
+
   let conflictAttempts = 0
-  await interceptPosts(route => {
+  await interceptPosts(async route => {
     conflictAttempts++
-    return route.fulfill({ status: 409, contentType: 'application/json', body: '{"detail":"capture_deleted"}' })
+    const pending = route.request().postDataJSON()
+    assert.equal((await send('DELETE', `/${pending.id}`)).status, 204)
+    return route.continue()
   })
   await capture('Terminal conflict')
   await button('Inbox').click()
