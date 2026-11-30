@@ -188,6 +188,7 @@ internal class MobileWorkspace(
         val owner = connection ?: return@work
         queueAction("Could not schedule sync. Try again.") {
             outbox.retry(owner)
+            if (pending.any { !it.terminal }) captureStatus = "Retry queued."
         }
     }
 

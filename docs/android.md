@@ -67,18 +67,51 @@ The phone Inbox shows pending local drops alongside the server list. Pending dro
 
 **Speak** delegates to the installed Wear OS speech activity in the watch language. The delegated result contains final text. Microphone access is handled by the system activity. **Type** uses the Wear OS text entry activity, with the watch keyboard available directly in DropI if the activity is missing. Corrections use the watch keyboard and keep the original text. Watch8 transcription and offline speech need a physical-device check. [Wear OS voice input](https://developer.android.com/training/wearables/user-input/voice) · [Wear OS text entry](https://developer.android.com/reference/kotlin/androidx/wear/input/RemoteInputIntentHelper)
 
+## Verify direct Watch8 sync
+
+1. Use an authorized HTTPS deployment with a certificate the watch trusts. Close DropI on the phone, turn off Bluetooth on the watch, and connect the watch to its own Wi-Fi or cellular network. Use the deployment URL directly so ADB reverse is unnecessary. From the watch, open `https://<confirmed-host>/health` in an available watch browser or network tool with normal TLS validation. Expect HTTP 200 and `{"status":"ok"}`. If the watch has no suitable tool, record the independent health check as unverified.
+2. On the watch, save the same origin followed by `/api/v1` in **Connection** with the disposable device token. Use **Done** on each keyboard field and wait for **Connection saved**. Save one uniquely identifiable synthetic drop and note the time. If it stays pending, tap **Retry sync** once. **Retry queued** means WorkManager accepted the scheduling request. **Synced** requires an accepted response matching the capture.
+3. Correlate the test time with the authenticated `POST /api/v1/captures` response, where response metadata is available. HTTP 201 is a new create and HTTP 200 is an idempotent replay. Verify one matching item with source `wear`, its capture time, and its original and display text in the authorized shared Inbox. Record background delivery and manual retry separately. The health request is a separate connectivity check.
+
+For an isolated LAN check before HTTPS is available, run the existing [`--lan-debug <PRIVATE_IPV4>` launcher](runtime.md#lan-debug) with a fresh disposable token. Use the PC's actual private IPv4 from `ipconfig`, the watch on the same trusted Wi-Fi, and port **8000**. If Windows needs a firewall exception, restrict inbound TCP 8000 to the private profile and the test watch or local subnet, then remove the temporary rule after testing. Check `http://<pc-private-ip>:8000/health` from the watch, then save `http://<pc-private-ip>:8000/api/v1` in a debug APK. The launcher uses a disposable database and a production-style secure cookie setting, so verify the matching `wear` record through a bearer-authenticated `GET /api/v1/captures` from the PC. Report only source, timestamps, and match count. Use a separate authorized HTTPS deployment to verify the signed-in web Inbox.
+
+From a second PowerShell window, enter the LAN origin, the synthetic text, and the disposable token privately. Expect one match when testing a single save.
+
+```powershell
+$origin = Read-Host 'LAN origin, including port 8000'
+$marker = Read-Host 'Exact synthetic display text used on the watch'
+$secret = Read-Host 'Disposable LAN device token' -AsSecureString
+$headers = @{ Authorization = 'Bearer ' + [Net.NetworkCredential]::new('', $secret).Password }
+try {
+    $wearRecords = @((Invoke-RestMethod "$origin/api/v1/captures" -Headers $headers) |
+        Where-Object { $_.source -eq 'wear' -and $_.text -ceq $marker })
+    "Matching wear records: $($wearRecords.Count)"
+    $wearRecords | Select-Object source, input_type, captured_at, received_at
+} finally {
+    Remove-Variable secret, headers, wearRecords, marker -ErrorAction SilentlyContinue
+}
+```
+
+Debug APKs can show the sync stages with `adb -s WATCH_SERIAL logcat -d -v time -s DropISync:D`. A scheduling event without a worker start points to the OS scheduling stage. A worker start without a POST may indicate missing configuration or no eligible rows. For an attempted POST, use the HTTP status or exception class to distinguish access denial, rejection, DNS, TLS, or other transport failures. The log records only sync events and metadata. A connection save validates and stores the fields locally.
+
 ## Native airplane-mode and reconnect check
 
 1. Save **Connection** once on each device. Setup needs the API URL and token and can be completed offline. A draft stays open until the app has a connection configuration to assign it to. Sync any in-memory drops in an S3.2 or S3.3 install before upgrading its APK.
 2. Turn on airplane mode and make sure Wi-Fi, Bluetooth, and cellular data are off. Type a disposable thought and tap **Save**. Check for **Saved on device · Pending** on the phone or **Saved on watch · Pending** on the watch. Force-stop and reopen the app while still offline and confirm the pending text survives. On the watch, scroll to **View pending**.
 3. Put the app in the background normally, then reconnect a usable network. On the watch, keep the phone app closed and use the watch's own Wi-Fi or cellular access. Check the web Inbox for one drop with its original time. Record whether it appeared before opening the native app. If needed, reopen it or tap **Retry sync** and record that result separately. A force-stopped app must be opened again before relying on scheduled work.
 
-SQLite commits the original payload before the app reports **Pending** or hands work to WorkManager. A valid server acknowledgement removes the local payload and records only the last acknowledgement ID for that connection. A lost response is retried with the original UUID and payload. Transient failures use a network constraint and exponential backoff. Authorization failures pause that connection until **Retry sync**. Validation, conflicting IDs, and deleted IDs stay visible without automatic resubmission. WorkManager can defer jobs under Doze, battery restrictions, or other OS scheduling limits. Opening the app reconciles unscheduled pending work. [WorkManager constraints and retry](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work)
+SQLite commits the original payload before the app reports **Pending** or hands work to WorkManager. A valid server acknowledgement removes the local payload and records only the last acknowledgement ID for that connection. A lost response is retried with the original UUID and payload. Transient failures use a network constraint and exponential backoff. **Retry sync** clears an authorization pause and schedules new unique work after any active drain releases its lock. The new request bypasses the previous backoff and still requires an OS-approved network. WorkManager can wait for Android to validate Wi-Fi even if the watch can open a LAN health URL. Validation, conflicting IDs, and deleted IDs stay visible without automatic resubmission. WorkManager can defer jobs under Doze, battery restrictions, or other OS scheduling limits. Opening the app reconciles unscheduled pending work. [WorkManager constraints and retry](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work)
 
 Run the SQLite persistence tests on a connected Android device or emulator with `./gradlew.bat :native:connectedDebugAndroidTest` from `android/`.
 
 ## API and local HTTP
 
-`CaptureApiConfig` takes a base URL ending in `/api/v1` and a token provider. On each device, **Connection** stores the token encrypted with a device-local Android Keystore key. Pending rows are scoped to the canonical URL and a fingerprint of its token. Switching or forgetting the connection hides those rows and leaves them on the device. Re-enter the original URL and token to recover them. Sync before rotating a token. If the server already retired the old token, re-enter it locally to recover pending text before switching to the new token. The shared client follows the [capture API contract](api.md), including server ownership of `received_at`.
+`CaptureApiConfig` takes a base URL ending in `/api/v1` and a token provider. On each device, **Connection** stores the token encrypted with a device-local Android Keystore key. The shared client follows the [capture API contract](api.md), including server ownership of `received_at`.
 
-Release builds require HTTPS. For a disposable local test with a debug build, enter an `http://` API URL on a private IPv4 or loopback destination. On the LAN, use the PC's private IPv4 and the API port, for example `http://<pc-private-ip>:8019/api/v1`. An Android emulator can reach host loopback at `10.0.2.2`. Use disposable credentials and captures for these cleartext tests.
+Release builds require HTTPS. For a disposable local test with a debug build, enter an `http://` API URL on a private IPv4 or loopback destination. The opt-in LAN launcher uses `http://<pc-private-ip>:8000/api/v1`. An Android emulator can reach host loopback at `10.0.2.2`. Use disposable credentials and captures for these cleartext tests.
+
+## Recover pending drops after a connection change
+
+1. Keep the app installed with its data. **View pending** shows rows only for the active canonical URL and token. Changing the scheme, host, port, or token selects another queue scope. Before switching, record the unresolved synthetic count for the original scope.
+2. If the original disposable endpoint and token are still authorized for an isolated test, save those exact connection values again. Confirm the old rows reappear and retry them only against that original endpoint. Verify the matching server records before rotating the token. Use the new scope for new test captures.
+3. Revoke an exposed token sooner if that endpoint could be reached by others. If the endpoint or token is retired, the old rows stay on the device under their original scope. To review them, re-enter the original values locally with the watch offline, then inspect **View pending** before restoring the current connection. Leave unresolved rows stored until an explicit recovery or discard decision. Generate fresh credentials for production.
