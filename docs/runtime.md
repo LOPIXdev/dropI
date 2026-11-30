@@ -39,11 +39,38 @@ From a device on the same LAN, open `http://<host-private-ip>:8000/health`. For 
 
 ## Deployment checklist
 
-1. Confirm the host can run Python 3.12, supervise one long-running process, and keep a writable private directory across restarts and releases. Install from `backend/requirements.txt` and run the virtual environment's `python -m backend.run` from the checkout. This command assumes the HTTPS reverse proxy can reach loopback on the same host.
-2. Set `DROPI_DB_PATH` to an absolute path on persistent storage outside the checkout and web root. Grant the service account access to the containing directory and restrict it to the service account and authorized operators. Provision `DROPI_OWNER_SECRET` and `DROPI_DEVICE_TOKEN` as distinct generated secrets through the supervisor or host secret store. Set `DROPI_SECURE_COOKIE=true` and `DROPI_WEB_ORIGIN` to the exact public HTTPS origin. See the [API environment contract](api.md#provision-the-service).
-3. Terminate TLS at the host reverse proxy and redirect public HTTP to HTTPS. Proxy `/health`, `/api/v1`, and `/api/v1/*` unchanged to `http://127.0.0.1:8000`. Preserve the method, path, query, `Host`, `Origin`, auth headers and cookies. Have the proxy set forwarded headers itself. The launcher trusts forwarding only from loopback. Keep CORS permissions disabled for same-origin web requests.
-4. Build with `npm ci` and `npm run build` from `web/`. Serve `web/dist/` on the same HTTPS origin. Resolve API and health routes before static handling. Use `index.html` only for browser navigation paths, with missing assets returning 404. Keep the web client on relative `/api/v1` URLs. Serve `sw.js` and `index.html` with revalidation. Keep the API’s `Cache-Control: no-store`. The production build generates the worker from the public shell and hashed Vite assets.
-5. After the target is authorized and provisioned, verify `/health` over HTTPS, then create and read one synthetic capture using the [API contract](api.md#captures). Restart with the same database, confirm the record still exists, and delete it. Confirm unauthenticated requests receive 401 and the proxy passes API errors as API responses. Record the observed HTTPS origin as the canonical client configuration.
+Use one host with Caddy serving TLS and the built web app, and a supervised FastAPI process listening on loopback. A canonical public host has yet to be confirmed. The example hostname is a placeholder.
+
+1. On the chosen host, build the same checkout using Python 3.12 and Node.js 22.12 or newer. Run from the repository root on a POSIX host. Use the [Windows equivalents](../README.md#windows-setup) for local builds on Windows.
+
+   ```sh
+   python3.12 -m venv .venv
+   .venv/bin/python -m pip install -r backend/requirements.txt
+   npm --prefix web ci
+   npm --prefix web run build
+   ```
+
+2. Set the API service working directory to the checkout and its command to `.venv/bin/python -m backend.run`. Set `DROPI_DB_PATH` to an absolute path in private persistent storage outside the checkout and web root. Give the service account write access to that directory. Provision distinct `DROPI_OWNER_SECRET` and `DROPI_DEVICE_TOKEN` through the supervisor’s private environment. Set `DROPI_SECURE_COOKIE=true` and `DROPI_WEB_ORIGIN=https://dropi.example.invalid`, replacing the example with the exact origin. Use one worker, allow more than 15 seconds for graceful shutdown and supervise restarts. [API environment contract](api.md#provision-the-service)
+3. Supply `DROPI_HOST` to Caddy as the approved public hostname, without a scheme or path. Set `DROPI_WEB_ROOT` to the absolute `web/dist` path. Keep Caddy’s certificate storage persistent, point DNS at the host, and make ports 80 and 443 reachable for automatic HTTPS. Keep port 8000 private. Configure Caddy with the following `Caddyfile` and run `caddy validate --config Caddyfile --adapter caddyfile` with the same proxy environment before loading it in the supervised process. [Caddy HTTPS setup](https://caddyserver.com/docs/quick-starts/https)
+
+   ```caddyfile
+   {$DROPI_HOST} {
+	@backend path /health /api/v1 /api/v1/*
+	handle @backend {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	handle {
+		root "{$DROPI_WEB_ROOT}"
+		@shell path / /index.html /sw.js /manifest.webmanifest
+		header @shell Cache-Control "no-cache"
+		header /manifest.webmanifest Content-Type "application/manifest+json"
+		file_server
+	}
+   }
+   ```
+
+4. Serve only the build directory. The app uses `/` for navigation, and missing static assets return 404. The proxy forwards API paths and headers to loopback, and preserves the API’s `Cache-Control: no-store`. Keep request-body and credential logging disabled. After deploying on the approved host, run the [final acceptance checklist](release-v0.1.md#final-acceptance-checklist).
 
 ## Backup and restore
 
