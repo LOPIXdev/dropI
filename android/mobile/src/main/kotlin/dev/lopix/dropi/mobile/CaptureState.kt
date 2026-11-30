@@ -16,6 +16,8 @@ internal data class CaptureEditor(
     val text: String = "",
     val original: String? = null,
 ) {
+    val canSpeak: Boolean get() = original != null || text.isEmpty()
+
     fun payload(): CaptureCreate? {
         if (draft == null || !validText(text) || (original != null && !validText(original))) return null
         return if (original == null) draft.payload(CaptureSource.ANDROID, InputType.TEXT, text)

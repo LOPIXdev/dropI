@@ -68,45 +68,148 @@ class MobileWorkspaceTest {
     }
 
     @Test
-    fun `fake recognizer callbacks show partial then preserve first final transcript through review`() = runTest {
+    fun `speech rounds carry the selected English Turkish or system language configuration`() = runTest {
+        exercise { model, _, _ ->
+            val requestedLanguages = listOf(
+                SpeechLanguage.ENGLISH to "en-US",
+                SpeechLanguage.TURKISH to "tr-TR",
+                SpeechLanguage.SYSTEM to null,
+            )
+            for ((language, expectedTag) in requestedLanguages) {
+                for (engine in SpeechEngine.entries) {
+                    val attempt = checkNotNull(model.beginVoice(engine, language))
+                    assertEquals(expectedTag, attempt.language.tag)
+                    model.voiceFailed(attempt.round, "Fake recognition canceled")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `fake final results append to edited display text and save the first capture once`() = runTest {
         exercise { model, server, _ ->
-            val attempt = checkNotNull(model.beginVoice(SpeechEngine.ON_DEVICE))
-            model.voicePartial(attempt.draft.id, "A thought")
+            val first = checkNotNull(model.beginVoice(SpeechEngine.ON_DEVICE, SpeechLanguage.ENGLISH))
+            model.voicePartial(first.round, "A thought")
             assertEquals("A thought", model.voice?.partial)
             assertNull(model.editor.payload())
-            model.voiceResult(attempt.draft.id, raw)
-            model.voiceResult(attempt.draft.id, "Late callback")
+            model.voiceResult(first.round, raw)
             assertNull(model.voice)
             assertEquals(raw, model.editor.original)
             assertEquals(raw, model.editor.text)
-            model.changeText("Reviewed")
+            model.changeText("  Reviewed")
+
+            val second = checkNotNull(model.beginVoice(SpeechEngine.ON_DEVICE, SpeechLanguage.ENGLISH))
+            assertEquals(first.draft, second.draft)
+            assertFalse(first.round == second.round)
+            model.voicePhase(first.round, VoicePhase.TRANSCRIBING)
+            model.voicePartial(first.round, "Stale partial")
+            model.voiceResult(first.round, raw)
+            model.voiceFailed(first.round, "Stale error")
+            assertEquals(second, model.voice)
+            model.voicePartial(second.round, "Unfinished")
+            model.saveDraft()
+            advanceUntilIdle()
+            assertEquals("  Reviewed", model.editor.text)
+            assertTrue(model.pending.isEmpty())
+            model.voiceResult(second.round, "second thought")
+            model.voiceResult(second.round, "second thought")
+            assertEquals("  Reviewed second thought", model.editor.text)
+
+            model.changeText("  Edited again\n")
+            val third = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM, SpeechLanguage.ENGLISH))
+            assertEquals(first.draft, third.draft)
+            model.voiceResult(third.round, "third thought ")
+            assertEquals("  Edited again\nthird thought ", model.editor.text)
+            assertTrue(model.pending.isEmpty())
             assertEquals(0, server.requestCount)
+            model.saveDraft()
+            model.saveDraft()
+            advanceUntilIdle()
             model.saveDraft()
             advanceUntilIdle()
             val sent = model.pending.single().payload
             assertEquals(raw, sent.rawText)
-            assertEquals("Reviewed", sent.text)
+            assertEquals("  Edited again\nthird thought ", sent.text)
             assertEquals(InputType.VOICE, sent.inputType)
-            assertEquals(attempt.draft.id, sent.id)
+            assertEquals(id, sent.id)
+            assertEquals(captureTime, sent.capturedAt)
+            assertNull(model.editor.draft)
+        }
+    }
+
+    @Test
+    fun `fake canceled denied error and empty continuations preserve the reviewed draft`() = runTest {
+        exercise { model, _, _ ->
+            val first = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM, SpeechLanguage.TURKISH))
+            model.voiceResult(first.round, raw)
+            model.changeText("Reviewed")
+            val reviewed = model.editor
+            for (failure in listOf("Canceled", "Permission denied", "Provider error")) {
+                val attempt = checkNotNull(model.beginVoice(SpeechEngine.ON_DEVICE, SpeechLanguage.TURKISH))
+                assertEquals(first.draft, attempt.draft)
+                model.voicePartial(attempt.round, "Unfinished")
+                model.voiceFailed(attempt.round, failure, canTrySystem = failure == "Provider error")
+                model.voiceResult(attempt.round, "Delayed final")
+                assertNull(model.voice)
+                assertEquals(failure, model.voiceError)
+                assertEquals(failure == "Provider error", model.offerSystemSpeech)
+                assertEquals(reviewed, model.editor)
+            }
+            for (emptyResult in listOf(null, "  \n")) {
+                val empty = checkNotNull(model.beginVoice(SpeechEngine.ON_DEVICE, SpeechLanguage.TURKISH))
+                model.voicePartial(empty.round, "Unfinished")
+                model.voiceResult(empty.round, emptyResult)
+                assertNull(model.voice)
+                assertTrue(model.offerSystemSpeech)
+                assertEquals(reviewed, model.editor)
+            }
+            model.changeText("Reviewed with keyboard")
+            assertEquals(raw, model.editor.original)
+            assertEquals("Reviewed with keyboard", model.editor.text)
+            assertTrue(model.pending.isEmpty())
+        }
+    }
+
+    @Test
+    fun `clear draft starts a new capture and ignores the prior fake final result`() = runTest {
+        exercise { model, _, _ ->
+            val first = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM, SpeechLanguage.SYSTEM))
+            model.voiceResult(first.round, raw)
+            model.clearDraft()
+            assertNull(model.editor.payload())
+            val next = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM, SpeechLanguage.SYSTEM))
+            assertFalse(first.draft.id == next.draft.id)
+            assertEquals(captureTime.plusSeconds(1), next.draft.capturedAt)
+            model.voiceResult(first.round, "Prior final")
+            assertEquals(next, model.voice)
+            assertNull(model.editor.payload())
+            model.voiceResult(next.round, "New original")
+            assertEquals("New original", model.editor.original)
+            assertEquals(next.draft, model.editor.draft)
         }
     }
 
     @Test
     fun `fake canceled denied and empty speech attempts leave typed capture available`() = runTest {
         exercise { model, server, _ ->
-            val attempt = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM))
-            model.voiceFailed(attempt.draft.id, "Canceled")
-            model.voiceResult(attempt.draft.id, "Delayed final")
+            val attempt = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM, SpeechLanguage.SYSTEM))
+            model.voiceFailed(attempt.round, "Canceled")
+            model.voiceResult(attempt.round, "Delayed final")
             assertNull(model.editor.payload())
-            val denied = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM))
-            model.voiceFailed(denied.draft.id, "Permission denied")
+            val denied = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM, SpeechLanguage.SYSTEM))
+            model.voiceFailed(denied.round, "Permission denied")
             assertEquals("Permission denied", model.voiceError)
-            val empty = checkNotNull(model.beginVoice(SpeechEngine.ON_DEVICE))
-            model.voicePartial(empty.draft.id, "Unfinished")
-            model.voiceResult(empty.draft.id, null)
+            val empty = checkNotNull(model.beginVoice(SpeechEngine.ON_DEVICE, SpeechLanguage.SYSTEM))
+            model.voicePartial(empty.round, "Unfinished")
+            model.voiceResult(empty.round, null)
             assertTrue(model.offerSystemSpeech)
             model.changeText("Typed instead")
             assertEquals(InputType.TEXT, model.editor.payload()?.inputType)
+            assertNull(model.beginVoice(SpeechEngine.SYSTEM, SpeechLanguage.SYSTEM))
+            model.changeText("")
+            val fresh = checkNotNull(model.beginVoice(SpeechEngine.SYSTEM, SpeechLanguage.SYSTEM))
+            model.voiceFailed(fresh.round, "Canceled")
+            assertNull(model.editor.draft)
             assertEquals(0, server.requestCount)
         }
     }
@@ -210,7 +313,11 @@ class MobileWorkspaceTest {
                 override fun forget() { connection = null }
             }
             val outbox = FakeOutbox()
-            val model = MobileWorkspace(store, outbox, allowDebugHttp = true, io = dispatcher, beginDraft = { CaptureDraft(id, captureTime) })
+            var draftsStarted = 0L
+            val model = MobileWorkspace(store, outbox, allowDebugHttp = true, io = dispatcher, beginDraft = {
+                val offset = draftsStarted++
+                CaptureDraft(UUID(id.mostSignificantBits, id.leastSignificantBits + offset), captureTime.plusSeconds(offset))
+            })
             try {
                 advanceUntilIdle()
                 test(model, server, outbox)

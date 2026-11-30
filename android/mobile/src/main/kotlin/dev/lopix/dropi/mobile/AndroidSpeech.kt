@@ -3,15 +3,11 @@ package dev.lopix.dropi.mobile
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
 internal class AndroidSpeech(private val context: Context, private val workspace: MobileWorkspace) {
-    private val handler = Handler(Looper.getMainLooper())
-    private val timeout = Runnable { fail("Speech recognition timed out. Try again or type.", true) }
     private var active: VoiceAttempt? = null
     private var recognizer: SpeechRecognizer? = null
 
@@ -24,7 +20,7 @@ internal class AndroidSpeech(private val context: Context, private val workspace
     fun start(attempt: VoiceAttempt) {
         if (active != null) return
         active = attempt
-        val id = attempt.draft.id
+        val round = attempt.round
         try {
             val session = when (attempt.engine) {
                 SpeechEngine.ON_DEVICE -> SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
@@ -33,21 +29,21 @@ internal class AndroidSpeech(private val context: Context, private val workspace
             recognizer = session
             session.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    if (recognizer === session) workspace.voicePhase(id, VoicePhase.LISTENING)
+                    if (recognizer === session) workspace.voicePhase(round, VoicePhase.LISTENING)
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
-                    if (recognizer === session) partialResults.transcript()?.let { workspace.voicePartial(id, it) }
+                    if (recognizer === session) partialResults.transcript()?.let { workspace.voicePartial(round, it) }
                 }
 
                 override fun onEndOfSpeech() {
-                    if (recognizer === session) workspace.voicePhase(id, VoicePhase.TRANSCRIBING)
+                    if (recognizer === session) workspace.voicePhase(round, VoicePhase.TRANSCRIBING)
                 }
 
                 override fun onResults(results: Bundle?) {
                     if (recognizer !== session) return
                     release(cancel = false)
-                    workspace.voiceResult(id, results.transcript())
+                    workspace.voiceResult(round, results.transcript())
                 }
 
                 override fun onError(error: Int) {
@@ -55,9 +51,9 @@ internal class AndroidSpeech(private val context: Context, private val workspace
                     when (error) {
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> fail("Microphone access is needed to speak. You can type instead.")
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                            fail("No speech was recognized. Try again or type.")
+                            fail("No speech was recognized. Try again or type.", true)
                         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-                            fail("Speech is unavailable for this device language. You can type instead.", true)
+                            fail("The recognizer couldn't use this language. Choose another language or type.", true)
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                             fail("Speech recognition needs a connection. You can type instead.", true)
                         else -> fail("Speech recognition stopped. Try again or type.", true)
@@ -71,10 +67,9 @@ internal class AndroidSpeech(private val context: Context, private val workspace
             })
             val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, context.resources.configuration.locales[0].toLanguageTag())
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            workspace.voicePhase(id, VoicePhase.STARTING)
-            handler.postDelayed(timeout, 30_000)
+            attempt.language.tag?.let { request.putExtra(RecognizerIntent.EXTRA_LANGUAGE, it) }
+            workspace.voicePhase(round, VoicePhase.STARTING)
             session.startListening(request)
         } catch (_: SecurityException) {
             fail("Microphone access is needed to speak. You can type instead.")
@@ -86,7 +81,7 @@ internal class AndroidSpeech(private val context: Context, private val workspace
     fun finish() {
         val attempt = active ?: return
         try {
-            workspace.voicePhase(attempt.draft.id, VoicePhase.TRANSCRIBING)
+            workspace.voicePhase(attempt.round, VoicePhase.TRANSCRIBING)
             recognizer?.stopListening()
         } catch (_: RuntimeException) {
             fail("Could not finish speech recognition. Try again or type.")
@@ -96,20 +91,19 @@ internal class AndroidSpeech(private val context: Context, private val workspace
     fun cancel() {
         val attempt = active ?: return
         release(cancel = true)
-        workspace.voiceFailed(attempt.draft.id, "Speech canceled. You can type or try again.")
+        workspace.voiceFailed(attempt.round, "Speech canceled. You can type or try again.")
     }
 
     private fun fail(message: String, canTrySystem: Boolean = false) {
         val attempt = active ?: return
         release(cancel = true)
-        workspace.voiceFailed(attempt.draft.id, message, canTrySystem)
+        workspace.voiceFailed(attempt.round, message, canTrySystem)
     }
 
     private fun release(cancel: Boolean) {
         val session = recognizer
         recognizer = null
         active = null
-        handler.removeCallbacks(timeout)
         if (cancel) session?.cancel()
         session?.destroy()
     }

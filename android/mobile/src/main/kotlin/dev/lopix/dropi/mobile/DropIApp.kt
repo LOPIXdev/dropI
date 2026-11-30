@@ -24,6 +24,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -75,6 +77,8 @@ internal fun DropIApp(
     startSpeech: (useSystem: Boolean) -> Unit,
     finishSpeech: () -> Unit,
     cancelSpeech: () -> Unit,
+    speechLanguage: SpeechLanguage,
+    chooseSpeechLanguage: (SpeechLanguage) -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(Page.CAPTURE) }
     var selected by remember { mutableStateOf<UUID?>(null) }
@@ -123,7 +127,7 @@ internal fun DropIApp(
                         Page.CAPTURE -> CapturePane(workspace, onConnect = { open(Page.CONNECTION) }, startSpeech = {
                             focus.clearFocus()
                             startSpeech(it)
-                        }, finishSpeech, cancelSpeech, copy)
+                        }, finishSpeech, cancelSpeech, speechLanguage, chooseSpeechLanguage, copy)
                         Page.INBOX -> InboxPane(workspace, selected, { selected = it }, { open(Page.CONNECTION) }, copy)
                         Page.CONNECTION -> ConnectionPane(workspace)
                     }
@@ -141,9 +145,12 @@ private fun CapturePane(
     startSpeech: (Boolean) -> Unit,
     finishSpeech: () -> Unit,
     cancelSpeech: () -> Unit,
+    speechLanguage: SpeechLanguage,
+    chooseSpeechLanguage: (SpeechLanguage) -> Unit,
     copy: (String) -> Unit,
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+    var chooseLanguage by remember { mutableStateOf(false) }
     val editor = workspace.editor
     val voice = workspace.voice
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -159,7 +166,7 @@ private fun CapturePane(
                     TextButton(onClick = cancelSpeech) { Text("Cancel speech") }
                 }
             } else {
-                editor.original?.let { DropText("Original transcript", it) }
+                editor.original?.let { DropText("First transcript", it) }
                 val invalid = editor.text.isNotEmpty() && !validText(editor.text)
                 OutlinedTextField(
                     value = editor.text, onValueChange = workspace::changeText,
@@ -173,14 +180,31 @@ private fun CapturePane(
                     Button(onClick = workspace::saveDraft, enabled = !workspace.busy && editor.payload() != null) {
                         Text("Save drop")
                     }
-                    if (editor.text.isEmpty() && editor.original == null) {
-                        OutlinedButton(onClick = { startSpeech(false) }, enabled = !workspace.busy) { Text("Speak") }
+                    if (editor.canSpeak) {
+                        OutlinedButton(onClick = { startSpeech(false) }, enabled = !workspace.busy) {
+                            Text(if (editor.original == null) "Speak" else "Continue speaking")
+                        }
                         if (workspace.offerSystemSpeech) {
-                            TextButton(onClick = { startSpeech(true) }) { Text("Use system speech") }
+                            TextButton(onClick = { startSpeech(true) }, enabled = !workspace.busy) { Text("Use system speech") }
                         }
                     }
                     if (editor.text.isNotEmpty() || editor.original != null) {
                         TextButton(onClick = { confirmClear = true }, enabled = !workspace.busy) { Text("Clear draft") }
+                    }
+                }
+                if (editor.canSpeak) {
+                    Box {
+                        TextButton(onClick = { chooseLanguage = true }, enabled = !workspace.busy) {
+                            Text("Speech language · ${speechLanguage.label}")
+                        }
+                        DropdownMenu(expanded = chooseLanguage, onDismissRequest = { chooseLanguage = false }) {
+                            SpeechLanguage.entries.forEach { language ->
+                                DropdownMenuItem(text = { Text(language.label) }, onClick = {
+                                    chooseLanguage = false
+                                    chooseSpeechLanguage(language)
+                                })
+                            }
+                        }
                     }
                 }
                 if (editor.text.isNotEmpty() || editor.original != null) StatusText("Draft in this session")

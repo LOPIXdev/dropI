@@ -27,14 +27,20 @@ import kotlinx.coroutines.withContext
 
 internal enum class SpeechEngine { ON_DEVICE, SYSTEM }
 
+internal enum class SpeechLanguage(val label: String, val tag: String?) {
+    SYSTEM("System default", null), ENGLISH("English (US)", "en-US"), TURKISH("Turkish", "tr-TR"),
+}
+
 internal enum class VoicePhase(val label: String) {
     PERMISSION("Waiting for microphone…"), STARTING("Starting speech…"),
     LISTENING("Listening…"), TRANSCRIBING("Preparing transcript…"),
 }
 
 internal data class VoiceAttempt(
+    val round: Long,
     val draft: CaptureDraft,
     val engine: SpeechEngine,
+    val language: SpeechLanguage,
     val phase: VoicePhase = VoicePhase.PERMISSION,
     val partial: String? = null,
 )
@@ -51,6 +57,7 @@ internal class MobileWorkspace(
     private var connection: DeviceConnection? = null
     private var queueObserver: Job? = null
     private var client: CaptureApi? = null
+    private var voiceRound = 0L
 
     var busy by mutableStateOf(false)
         private set
@@ -96,43 +103,54 @@ internal class MobileWorkspace(
     }
 
     fun clearDraft() {
+        if (voice != null) return
         editor = CaptureEditor()
         voiceError = null
         offerSystemSpeech = false
     }
 
-    fun beginVoice(engine: SpeechEngine): VoiceAttempt? {
-        if (busy || voice != null || editor.text.isNotEmpty() || editor.original != null) return null
-        return VoiceAttempt(beginDraft(), engine).also {
+    fun beginVoice(engine: SpeechEngine, language: SpeechLanguage): VoiceAttempt? {
+        if (busy || voice != null || !editor.canSpeak) return null
+        if (editor.original == null) editor = CaptureEditor()
+        val draft = editor.draft ?: beginDraft()
+        return VoiceAttempt(++voiceRound, draft, engine, language).also {
             voice = it
-            editor = CaptureEditor()
             voiceError = null
             captureStatus = null
             offerSystemSpeech = false
         }
     }
 
-    fun voicePhase(id: UUID, phase: VoicePhase) {
-        voice = voice?.let { if (it.draft.id == id) it.copy(phase = phase) else it }
+    fun voicePhase(round: Long, phase: VoicePhase) {
+        val attempt = voice?.takeIf { it.round == round } ?: return
+        voice = attempt.copy(phase = phase)
     }
 
-    fun voicePartial(id: UUID, text: String) {
-        voice = voice?.let { if (it.draft.id == id) it.copy(partial = text) else it }
+    fun voicePartial(round: Long, text: String) {
+        val attempt = voice?.takeIf { it.round == round } ?: return
+        voice = attempt.copy(partial = text)
     }
 
-    fun voiceResult(id: UUID, text: String?) {
-        val attempt = voice?.takeIf { it.draft.id == id } ?: return
+    fun voiceResult(round: Long, text: String?) {
+        val attempt = voice?.takeIf { it.round == round } ?: return
         voice = null
         if (text == null || !validText(text)) {
             voiceError = "No usable transcript. Try again or type your thought."
             offerSystemSpeech = attempt.engine == SpeechEngine.ON_DEVICE
             return
         }
-        editor = CaptureEditor(attempt.draft, text, text)
+        if (editor.original == null) {
+            editor = CaptureEditor(attempt.draft, text, text)
+        } else {
+            val previous = editor.text
+            val needsSpace = previous.isNotEmpty() && !previous.last().isWhitespace() && !text.first().isWhitespace()
+            val separator = if (needsSpace) " " else ""
+            editor = editor.copy(text = previous + separator + text)
+        }
     }
 
-    fun voiceFailed(id: UUID, message: String, canTrySystem: Boolean = false) {
-        val attempt = voice?.takeIf { it.draft.id == id } ?: return
+    fun voiceFailed(round: Long, message: String, canTrySystem: Boolean = false) {
+        val attempt = voice?.takeIf { it.round == round } ?: return
         voice = null
         voiceError = message
         offerSystemSpeech = canTrySystem && attempt.engine == SpeechEngine.ON_DEVICE
@@ -143,6 +161,7 @@ internal class MobileWorkspace(
     }
 
     fun saveDraft() = work {
+        if (voice != null) return@work
         val payload = editor.payload() ?: return@work
         val owner = connection
         if (owner == null) {
