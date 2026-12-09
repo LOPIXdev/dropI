@@ -66,12 +66,15 @@ try {
     await page.getByLabel('Owner credential').waitFor()
   }
   async function capture(text) {
-    await button('Capture').click()
     await editor.fill(text)
     await editor.press('Control+Enter')
     await page.waitForFunction(() => document.activeElement?.id === 'thought' && document.activeElement.value === '')
   }
   const row = text => page.locator('.entry').filter({ hasText: text })
+  async function openDelete(entry) {
+    await entry.getByRole('button', { name: 'More actions' }).click()
+    await entry.getByRole('menuitem', { name: 'Delete' }).click()
+  }
   const apiRoute = '**/api/v1/captures'
   async function interceptPosts(handler) {
     await page.route(apiRoute, route => route.request().method() === 'POST' ? handler(route) : route.continue())
@@ -85,7 +88,7 @@ try {
   }
 
   await page.goto(origin)
-  for (const width of [1440, 390]) await layout(width)
+  for (const width of [1440, 1280, 768, 390, 320]) await layout(width)
   await page.getByLabel('Owner credential').fill('incorrect')
   await button('Sign in').click()
   await page.getByRole('alert').filter({ hasText: 'not accepted' }).waitFor()
@@ -96,28 +99,23 @@ try {
   assert.deepEqual(manifestErrors, [])
   const eligibility = await cdp.send('Page.getInstallabilityErrors')
   assert.deepEqual(eligibility.installabilityErrors, [])
-  for (const width of [390, 1440]) {
-    await button('Capture').click()
-    await layout(width)
-    await button('Inbox').click()
-    await layout(width)
-  }
+  for (const width of [320, 390, 768, 1280, 1440]) await layout(width)
 
-  await button('Capture').click()
   await editor.fill(raw)
   const quotaFailure = await page.evaluateHandle(() => {
     const original = IDBObjectStore.prototype.add
     IDBObjectStore.prototype.add = () => { throw new DOMException('No space', 'QuotaExceededError') }
     return () => { IDBObjectStore.prototype.add = original }
   })
-  await button('Save drop').click()
+  await button('Drop it').click()
   await page.getByRole('alert').filter({ hasText: 'Your draft is still here' }).waitFor()
   assert.equal(await editor.inputValue(), raw)
+  // A failed local write must not look like a successful drop.
+  assert.equal(await page.locator('.droplet, .ripple').count(), 0)
   assert.equal((await records()).length, 0)
   await quotaFailure.evaluate(restore => restore())
   await quotaFailure.dispose()
   await capture(raw)
-  await button('Inbox').click()
   const original = row(raw.trim())
   await original.getByText('Synced', { exact: true }).waitFor()
   await original.getByRole('button', { name: 'Edit', exact: true }).click()
@@ -132,23 +130,25 @@ try {
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Edited browser thought')
   await button('Copy').click()
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Edited browser thought')
-  await button('Delete').click()
+  await openDelete(original)
   await button('Cancel').click()
   await context.setOffline(true)
   await page.getByText('Offline', { exact: true }).waitFor()
   assert.equal(await button('Edit').isDisabled(), true)
-  assert.equal(await button('Delete').isDisabled(), true)
+  await original.getByRole('button', { name: 'More actions' }).click()
+  assert.equal(await original.getByRole('menuitem', { name: 'Delete' }).isDisabled(), true)
+  await page.keyboard.press('Escape')
   await context.setOffline(false)
-  await button('Delete').click()
+  await page.getByText('Online', { exact: true }).waitFor()
+  await openDelete(original)
   await button('Delete permanently').click()
   await page.getByRole('heading', { name: 'Your inbox is empty' }).waitFor()
-  console.log('PASS login, 390/1440 px layout, keyboard save/focus, edit/raw, copy, offline controls, confirmed deletion.')
+  console.log('PASS login, 320/390/768/1280/1440 px layout, keyboard save/focus, edit/raw, copy, offline controls, confirmed deletion.')
 
   await context.setOffline(true)
   const localText = 'An offline thought'
   await capture(localText)
   await page.reload()
-  await button('Inbox').click()
   await row(localText).getByText('Pending', { exact: true }).waitFor()
   await layout(390)
   const shellPaths = await page.evaluate(async () => {
@@ -192,9 +192,7 @@ try {
   const unavailable = route => route.fulfill({ status: 503, body: '' })
   await interceptPosts(unavailable)
   await capture(held)
-  await button('Inbox').click()
   await row(held).getByText('Pending', { exact: true }).waitFor()
-  await button('Capture').click()
   await editor.fill('Keep this unfinished draft')
   await page.unroute(apiRoute)
   await context.clearCookies()
@@ -204,7 +202,6 @@ try {
   await interceptPosts(unavailable)
   await signIn()
   assert.equal(await editor.inputValue(), 'Keep this unfinished draft')
-  await button('Inbox').click()
   await row(held).getByText('Pending', { exact: true }).waitFor()
   await signOut()
 
@@ -213,7 +210,6 @@ try {
   const other = secret()
   await startBackend(other)
   await signIn(other)
-  await button('Inbox').click()
   await row(localText).waitFor()
   assert.equal(await row(held).count(), 0)
   await signOut()
@@ -221,7 +217,6 @@ try {
   await startBackend(credential)
   await page.unroute(apiRoute)
   await signIn()
-  await button('Inbox').click()
   await row(held).getByText('Synced', { exact: true }).waitFor()
   assert.equal((await records()).filter(item => item.raw_text === held).length, 1)
   console.log('PASS 503 retention, expiry and draft recovery, logout retention, owner isolation, startup replay.')
@@ -250,7 +245,6 @@ try {
   }
   for (const drop of [ios, phone, wear]) assert.equal((await send('POST', '', drop)).status, 201)
   await page.reload()
-  await button('Inbox').click()
   const phoneRow = row('END OF ORIGINAL')
   const sameSession = page.locator('.cluster').filter({ has: phoneRow })
   await phoneRow.getByText('Android · Voice').waitFor()
@@ -298,7 +292,7 @@ try {
   const replay = await send('POST', '', phone)
   assert.equal(replay.status, 200)
   assert.deepEqual(await replay.json(), { ...deviceRecords[0], text: longDisplay })
-  await editedPhone.getByRole('button', { name: 'Delete', exact: true }).click()
+  await openDelete(editedPhone)
   await button('Delete permanently').click()
   await editedPhone.waitFor({ state: 'detached' })
   const deletedReplay = await send('POST', '', phone)
@@ -306,6 +300,40 @@ try {
   assert.deepEqual(await deletedReplay.json(), { detail: 'capture_deleted' })
   assert.equal((await records()).some(item => item.id === phone.id), false)
   console.log('PASS bearer device payloads in the owner inbox, provenance, UTC/Istanbul time, session boundary, immutable original, edit replay and tombstone.')
+
+  // The Drop motion follows the committed local write and never reports a server result.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await capture('Reduced motion drop')
+  await row('Reduced motion drop').getByText('Synced', { exact: true }).waitFor()
+  assert.equal(await page.locator('.droplet, .ripple').count(), 0)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.evaluate(() => {
+    window.__flights = 0
+    new MutationObserver(list => list.forEach(m => m.addedNodes.forEach(n => { if (n.classList?.contains('droplet')) window.__flights++ }))).observe(document.body, { childList: true })
+  })
+  for (const n of [1, 2, 3]) await capture('Rapid drop ' + n)
+  for (const n of [1, 2, 3]) await row('Rapid drop ' + n).getByText('Synced', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.__flights), 3)
+  assert.equal((await records()).filter(item => item.raw_text.startsWith('Rapid drop')).length, 3)
+  await page.waitForTimeout(1600)
+  assert.equal(await page.locator('.droplet, .ripple').count(), 0)
+  // Background refreshes and acknowledgements never replay the animation.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.waitForTimeout(500)
+  assert.equal(await page.evaluate(() => window.__flights), 3)
+  let releaseAck
+  const heldAck = new Promise(resolve => { releaseAck = resolve })
+  await interceptPosts(async route => { await heldAck; await route.continue() })
+  await capture('Held while animating')
+  await row('Held while animating').getByText('Pending', { exact: true }).waitFor()
+  assert.equal(await row('Held while animating').getByText('Synced', { exact: true }).count(), 0)
+  assert.equal(await editor.inputValue(), '')
+  await capture('Next thought while held')
+  releaseAck()
+  await row('Held while animating').getByText('Synced', { exact: true }).waitFor()
+  await row('Next thought while held').getByText('Synced', { exact: true }).waitFor()
+  await page.unroute(apiRoute)
+  console.log('PASS reduced motion, rapid consecutive drops, honest Pending while an acknowledgement is held, no replay on background sync.')
 
   let conflictAttempts = 0
   await interceptPosts(async route => {
@@ -315,7 +343,6 @@ try {
     return route.continue()
   })
   await capture('Terminal conflict')
-  await button('Inbox').click()
   await row('Terminal conflict').getByText('Needs attention', { exact: true }).waitFor()
   await button('Retry sync').click()
   await button('Retry sync').waitFor()

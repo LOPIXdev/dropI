@@ -5,7 +5,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises'
 // logic to the same version so an interrupted upgrade leaves the old shell usable.
 const dist = new URL('../dist/', import.meta.url)
 const assets = (await readdir(new URL('assets/', dist))).filter(name => /\.(js|css)$/.test(name)).sort()
-const shell = ['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', ...assets.map(name => 'assets/' + name)]
+const shell = ['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon-32.png', 'favicon-48.png', 'dropi-mark.png', 'dropi-lockup.png', 'dropi-lockup-ivory.png', ...assets.map(name => 'assets/' + name)]
 const worker = await readFile(new URL('worker.js', import.meta.url), 'utf8')
 const hash = createHash('sha256').update(worker)
 for (const path of shell) hash.update(path).update(await readFile(new URL(path, dist)))

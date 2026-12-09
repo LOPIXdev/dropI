@@ -5,6 +5,21 @@ import android.content.ClipboardManager
 import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +38,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -60,14 +76,29 @@ import java.util.UUID
 import kotlinx.coroutines.flow.first
 import dev.lopix.dropi.nativecapture.QueuedCapture
 
+// DropI palette: deep forest on warm paper. Values match the web design tokens.
+internal val Forest = Color(0xFF193824)
+internal val Fern = Color(0xFF326344)
+internal val Mist = Color(0xFFDDE7D2)
+internal val Ivory = Color(0xFFF5F3EB)
+internal val Sheet = Color(0xFFFFFEFA)
+internal val LiveInk = Color(0xFF26662B)
+internal val Amber = Color(0xFF7A4E0A)
+internal val AmberFill = Color(0xFFF6E8C2)
+
 private val dropColors = lightColorScheme(
-    primary = Color(0xFF354C3C), onPrimary = Color.White,
-    secondaryContainer = Color(0xFFE5ECDA), onSecondaryContainer = Color(0xFF354C3C),
-    background = Color(0xFFF7F7F0), onBackground = Color(0xFF242E26),
-    surface = Color(0xFFFFFFFC), onSurface = Color(0xFF242E26),
-    surfaceVariant = Color(0xFFE5ECDA), onSurfaceVariant = Color(0xFF586458),
-    outline = Color(0xFF737E70), outlineVariant = Color(0xFFD7DBCE), error = Color(0xFF8A3326),
+    primary = Forest, onPrimary = Ivory,
+    primaryContainer = Mist, onPrimaryContainer = Forest,
+    secondary = Fern, onSecondary = Ivory,
+    secondaryContainer = Mist, onSecondaryContainer = Forest,
+    background = Ivory, onBackground = Color(0xFF15251A),
+    surface = Sheet, onSurface = Color(0xFF15251A),
+    surfaceVariant = Mist, onSurfaceVariant = Color(0xFF536353),
+    outline = Color(0xFF7F9072), outlineVariant = Color(0xFFDCDFCD), error = Color(0xFF8A2F22),
 )
+
+/** The teardrop's single point, carried onto the primary action. */
+internal val DropShape = RoundedCornerShape(topStart = 3.dp, topEnd = 26.dp, bottomEnd = 26.dp, bottomStart = 26.dp)
 
 private enum class Page(val title: String) { CAPTURE("Capture"), INBOX("Inbox"), CONNECTION("Connection") }
 
@@ -117,11 +148,19 @@ internal fun DropIApp(
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 720.dp).fillMaxSize().safeDrawingPadding().imePadding()) {
-                    Text("DropI", modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif)
-                    TabRow(selectedTabIndex = page.ordinal, containerColor = MaterialTheme.colorScheme.background) {
+                    Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Image(painterResource(R.drawable.dropi_mark), contentDescription = null, modifier = Modifier.height(34.dp).width(24.dp))
+                        Text("DropI", modifier = Modifier.padding(start = 10.dp), color = Forest,
+                            style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium)
+                    }
+                    TabRow(selectedTabIndex = page.ordinal, containerColor = MaterialTheme.colorScheme.background, contentColor = Forest,
+                        indicator = { positions ->
+                            TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(positions[page.ordinal]), color = Fern)
+                        }) {
                         Page.entries.forEach { tab ->
-                            Tab(selected = tab == page, onClick = { open(tab) }, text = { Text(tab.title) })
+                            Tab(selected = tab == page, onClick = { open(tab) },
+                                selectedContentColor = Forest, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = { Text(tab.title, fontWeight = FontWeight.SemiBold) })
                         }
                     }
                     when (page) {
@@ -156,7 +195,13 @@ private fun CapturePane(
     val voice = workspace.voice
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        SectionTitle(if (editor.original == null) "Capture a thought" else "Review transcript")
+        if (editor.original == null) {
+            Column {
+                SectionTitle("Drop a thought.")
+                Text("Before it slips away.", fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+            }
+        } else SectionTitle("Review transcript")
         DropPanel {
             if (voice != null) {
                 StatusText(voice.phase.label)
@@ -178,8 +223,10 @@ private fun CapturePane(
                     supportingText = if (invalid) ({ Text("Enter 1–10,000 characters with some text.") }) else null,
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = workspace::saveDraft, enabled = !workspace.busy && editor.payload() != null) {
-                        Text("Save drop")
+                    Button(onClick = workspace::saveDraft, enabled = !workspace.busy && editor.payload() != null,
+                        shape = DropShape, modifier = Modifier.heightIn(min = 52.dp),
+                        colors = ButtonDefaults.buttonColors(disabledContainerColor = Mist, disabledContentColor = Color(0xFF4A5E49))) {
+                        Text("Drop it", fontWeight = FontWeight.SemiBold)
                     }
                     if (editor.canSpeak) {
                         OutlinedButton(onClick = { startSpeech(false) }, enabled = !workspace.busy) {
@@ -234,9 +281,13 @@ internal fun PendingDrops(workspace: MobileWorkspace, copy: (String) -> Unit) {
         }
         workspace.pending.forEach { pending ->
             DropPanel {
-                StatusText(if (pending.error == null) "Pending" else "Sync error", pending.error != null)
-                Text(displayTime(pending.payload.capturedAt), style = MaterialTheme.typography.labelMedium)
-                Text(pending.payload.text ?: pending.payload.rawText)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StatusChip(if (pending.error == null) "Pending" else "Needs attention", error = pending.error != null)
+                    Text(displayTime(pending.payload.capturedAt), style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(pending.payload.text ?: pending.payload.rawText, fontFamily = FontFamily.Serif,
+                    style = MaterialTheme.typography.bodyLarge)
                 pending.error?.let { Text(it) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { copy(pending.payload.text ?: pending.payload.rawText) }) { Text("Copy pending text") }
@@ -288,9 +339,9 @@ private fun ConnectionPane(workspace: MobileWorkspace) {
 internal fun DropPanel(content: @Composable ColumnScope.() -> Unit) {
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
@@ -298,13 +349,26 @@ internal fun DropPanel(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 internal fun SectionTitle(title: String) {
-    Text(title, style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Serif)
+    Text(title, style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif, color = Forest)
+}
+
+/** Sync state with a visible label: Pending is amber, a problem is red. Colour never carries the meaning alone. */
+@Composable
+internal fun StatusChip(label: String, error: Boolean = false, synced: Boolean = false) {
+    val (fill, ink) = when {
+        error -> Color(0xFFF8E3DD) to MaterialTheme.colorScheme.error
+        synced -> Color.Transparent to LiveInk
+        else -> AmberFill to Amber
+    }
+    Text(label, color = ink, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
+        modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(fill).padding(horizontal = if (synced) 0.dp else 8.dp, vertical = 2.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite })
 }
 
 @Composable
 internal fun DropText(label: String, content: String) {
     Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Text(content, style = MaterialTheme.typography.bodyLarge)
+    Text(content, fontFamily = FontFamily.Serif, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 27.sp))
 }
 
 @Composable

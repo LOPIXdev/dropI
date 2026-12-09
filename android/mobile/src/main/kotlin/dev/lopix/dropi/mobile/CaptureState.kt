@@ -40,6 +40,27 @@ private val captureTime = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Local
 
 internal fun displayTime(instant: Instant): String = captureTime.format(instant)
 
+private val istanbul = ZoneId.of("Europe/Istanbul")
+private val clockFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH).withZone(istanbul)
+private val dayDetail = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH).withZone(istanbul)
+private val weekdayName = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH).withZone(istanbul)
+
+internal fun clockTime(instant: Instant): String = clockFormat.format(instant)
+
+/** Day heading for the inbox, on the same Istanbul clock as every other time in DropI. */
+internal data class DayHeading(val key: java.time.LocalDate, val title: String, val detail: String)
+
+internal fun dayHeading(instant: Instant, now: Instant = Instant.now()): DayHeading {
+    val day = instant.atZone(istanbul).toLocalDate()
+    val today = now.atZone(istanbul).toLocalDate()
+    val title = when (day) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> weekdayName.format(instant)
+    }
+    return DayHeading(day, title, dayDetail.format(instant))
+}
+
 internal fun inboxSessions(records: List<CaptureRecord>): List<List<CaptureRecord>> {
     val sorted = records.sortedWith(compareByDescending<CaptureRecord> { it.capturedAt }.thenBy { it.id.toString() })
     val sessions = mutableListOf<MutableList<CaptureRecord>>()

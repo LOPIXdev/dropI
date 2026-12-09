@@ -24,6 +24,8 @@ flowchart LR
 
 Native clients share Kotlin capture models, the HTTP client and Android outbox code. All surfaces use the versioned API. [API contract](docs/api.md)
 
+The visual identity and the Drop motion are described in the [design language](docs/design.md). `brand/build_brand_assets.py` regenerates the icons and logo variants from the supplied logo.
+
 ## Windows setup
 
 Use Git, Python 3.12 and Node.js 22.12 or newer with npm. Run these PowerShell commands from the repository root. Use the virtual environment directly without activation.

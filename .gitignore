@@ -45,3 +45,6 @@ coverage/
 local.properties
 .DS_Store
 Thumbs.db
+
+# Design verification screenshots and scratch references
+/temp/

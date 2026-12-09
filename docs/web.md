@@ -1,6 +1,6 @@
 # Web capture and verification
 
-The first keystroke starts the capture clock and allocates its UUID. Save drop (or Ctrl/⌘ + Enter) accepts the exact input after the IndexedDB transaction commits. A keyboard that offers dictation can enter text into the same field. The API receives this as web text.
+The first keystroke starts the capture clock and allocates its UUID. **Drop it** (or Ctrl/⌘ + Enter) accepts the exact input after the IndexedDB transaction commits. Only then does the drop animation play: the droplet lands on **Your drops** and the new row settles in as **Pending**. Motion never reports a sync it has not seen, and `prefers-reduced-motion` replaces it with a short fade. A keyboard that offers dictation can enter text into the same field. The API receives this as web text.
 
 The queue keeps the original create payload and matches the response ID, capture time, source, input type and raw text before removing it. A successful retry can return edited display text. Conflicting or rejected creates remain available to copy and explicitly discard. The app retries temporary failures while open and retries on startup, reconnect, return to the app and **Retry sync**.
 
@@ -11,8 +11,8 @@ Only the production build installs the versioned service worker. It keeps an all
 ## Local checklist
 
 1. Start the backend and the production preview using the [Windows commands](../README.md#test-the-installable-build). Sign in at `http://127.0.0.1:4173/`. Open **Installation & offline capture** and wait for the offline shell to be ready.
-2. Save two disposable thoughts. Check focus returns to the editor. In **Inbox**, edit one, expand **Original text**, copy it and paste into a scratch field. Cancel a deletion, then confirm it. Dates use Europe/Istanbul. Adjacent drops stay together at exactly ten minutes.
-3. With the tab open, select **Offline** in browser DevTools’ Network panel. Save another drop. Verify **Pending**, then reload the same tab offline. Reconnect and check it becomes **Synced** once. Reload online and check the count. Offline server edit and delete actions are disabled.
+2. Drop two disposable thoughts. Check focus returns to the editor. In **Your drops**, choose **Edit** on one, change it and choose **Save changes**. **Original text** appears only after an edit; expand it, copy the edited text with **Copy** and paste into a scratch field. Open **More actions → Delete**, choose **Cancel**, then repeat and choose **Delete permanently**. Dates use Europe/Istanbul. Adjacent drops stay together at exactly ten minutes.
+3. With the tab open, select **Offline** in browser DevTools’ Network panel. Drop another thought. Verify **Pending** on its row (the page-level pending notice only appears if delivery lingers or fails), then reload the same tab offline. Reconnect and check it becomes **Synced** once. Reload online and check the count. Offline server edit and delete actions are disabled.
 4. In DevTools’ Application panel inspect Cache Storage. The DropI cache should contain only HTML, hashed scripts/styles, the manifest and icons. Verify at 390 px and desktop width with keyboard focus visible.
 
 ## HTTPS and device checks
@@ -28,8 +28,8 @@ Trusted loopback HTTP supports local worker testing. Plain LAN-IP HTTP is a limi
 
 Run on the physical iPhone during final device testing with the authorized HTTPS origin. Record the iOS version.
 
-1. In Safari, open the DropI origin and sign in with the owner credential. In portrait and landscape check that the notch and Home indicator leave controls visible and the page has no horizontal overflow. Tap **Your thought**, type a disposable thought, and reach **Save drop** with the software keyboard open. Check the thought appears as **Synced**.
-2. In **Inbox**, tap **Edit** and check that the software keyboard opens. Change the display text, expand **Original text**, then copy the edited text and paste it into a scratch field. Check **Copy inbox** as well. Cancel one deletion, then confirm deletion of the disposable record.
+1. In Safari, open the DropI origin and sign in with the owner credential. In portrait and landscape check that the notch and Home indicator leave controls visible and the page has no horizontal overflow. Tap **Your thought**, type a disposable thought, and reach **Drop it** with the software keyboard open. Check the thought appears as **Synced**.
+2. In **Your drops**, tap **Edit** and check that the software keyboard opens. Change the display text, save it, expand **Original text**, then copy the edited text and paste it into a scratch field. Check **Copy inbox** as well. Open **More actions → Delete**, cancel once, then confirm **Delete permanently** on the disposable record.
 3. In Safari, open **Share → Add to Home Screen**, enable **Open as Web App** if offered, and tap **Add**. Check the DropI label and icon, then launch it and verify the standalone view. Sign in online in the installed app to establish its session and IndexedDB queue. [Apple’s iPhone instructions](https://support.apple.com/guide/iphone/iphea86e5236/ios)
 4. Open **Installation & offline capture** and wait for shell readiness. Enable airplane mode with Wi-Fi off, save another disposable thought and check **Pending**. Background and foreground the app, then reconnect with DropI open. Verify one **Synced** record with the original capture time. If iOS ended the session, sign in online with the same owner credential to resume delivery. Safari and the installed web app can have separate storage. Check the pending state in the surface where you captured.
 

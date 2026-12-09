@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { errorMessage, logout, requiresLogin } from './api'
-import { Icon, Mark } from './Icon'
+import { logout, requiresLogin } from './api'
+import { Icon, Lockup } from './Icon'
 import { SignIn } from './SignIn'
 import { Workspace } from './Workspace'
 import { forgetSession, openSession, readSession, watchSession } from './session'
+import { today } from './captures'
 import type { Draft } from './captures'
 
-export type View = 'Capture' | 'Inbox'
 export type Scratch = { owner?: string, draft?: Draft, text: string, edits: Map<string, string> }
 const clean = (): Scratch => ({ text: '', edits: new Map() })
 
 export function App() {
-  const [view, setView] = useState<View>('Capture')
   const [session, setSession] = useState(readSession)
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -65,28 +64,42 @@ export function App() {
       else setNotice('Sign-out could not be confirmed. Reconnect and try again.')
     } finally { setBusy(false) }
   }
+  if (!session) return <SignIn onLogin={connect} notice={notice}/>
+  const date = today()
   return <div className="app">
-    <header><div className="mast">
-      <span className="brand"><Mark />DropI</span>
-      <nav aria-label="Workspace">{(['Capture', 'Inbox'] as const).map(item =>
-        <button key={item} aria-current={item === view ? 'page' : undefined} onClick={() => setView(item)}>
-          <Icon name={item === 'Capture' ? 'capture' : 'inbox'} />{item}
-        </button>)}</nav>
-      <div className="account">{session ? <button onClick={() => setConfirm(true)}><Icon name="exit"/>Sign out</button> : <span><Icon name="lock"/>Private workspace</span>}</div>
-    </div></header>
-    <main>
-      <div className="date-line"><span className="date-rule"/>{new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/Istanbul' }).format(new Date())}
-        <span className={'connection ' + (online ? '' : 'offline')} role="status">{online ? 'Online' : 'Offline'}</span></div>
-      <h1>{view === 'Capture' ? 'Capture a thought' : 'Your inbox'}<em>.</em></h1>
-      {notice && <p role="alert">{notice}</p>}
-      {confirm && <section className="panel confirm" aria-label="Confirm sign out"><h2>Sign out?</h2>
-        <p>Pending drops stay on this device for this owner credential. Unsubmitted typing will be cleared.</p>
-        <button className="primary" onClick={signOut} disabled={busy}>{busy ? 'Signing out…' : 'Confirm sign out'}</button>
-        <button autoFocus disabled={busy} onClick={() => setConfirm(false)}>Stay signed in</button></section>}
-      {!session ? <SignIn onLogin={connect}/> : <Workspace key={session.generation} session={session} scratch={scratch.current} online={online} view={view} expire={expire} goInbox={() => setView('Inbox')}/>}
-      <details className="help"><summary>Installation &amp; offline capture</summary><p>Open DropI online once on HTTPS or localhost. Use your browser’s install option when offered. On iPhone, open Safari’s Share menu, choose Add to Home Screen, enable Open as Web App if shown, then tap Add.</p>
-        <p>In a signed-in tab, Save drop keeps a copy on this device until the server confirms it. Return to DropI or select Retry sync when connected. A new tab or expired session needs an online sign-in with the same owner credential. Clearing site data removes pending drops.</p>{shellMessage && <p role="status">{shellMessage}</p>}</details>
-    </main>
-    <footer><span className="footer-mark">DropI</span><span>Private thought capture</span></footer>
+    <div className="frame">
+      <aside className="rail">
+        <div className="rail-brand"><Lockup height={54}/></div>
+        <div className="datebox" aria-label={`${date.weekday} ${date.day} ${date.month}`}>
+          <span className="date-num">{date.day}</span>
+          <span className="date-name">{date.weekday}</span>
+          <span className="date-month">{date.month}</span>
+        </div>
+        <div className="rail-meta">
+          <span className={'connection' + (online ? '' : ' offline')} role="status">{online ? 'Online' : 'Offline'}</span>
+          <button className="quiet" onClick={() => setConfirm(true)}><Icon name="exit" size={16}/>Sign out</button>
+        </div>
+      </aside>
+      <main>
+        <h1 className="prompt">Drop a <em>thought</em>.</h1>
+        <p className="prompt-sub">Before it slips away.</p>
+        {notice && !confirm && <p className="banner" role="alert">{notice}</p>}
+        <Workspace key={session.generation} session={session} scratch={scratch.current} online={online} expire={expire}/>
+        <footer>
+          <details className="help"><summary>Installation &amp; offline capture</summary><p>Open DropI online once on HTTPS or localhost. Use your browser’s install option when offered. On iPhone, open Safari’s Share menu, choose Add to Home Screen, enable Open as Web App if shown, then tap Add.</p>
+            <p>In a signed-in tab, Drop it keeps a copy on this device until the server confirms it. Return to DropI or select Retry sync when connected. A new tab or expired session needs an online sign-in with the same owner credential. Clearing site data removes pending drops.</p>{shellMessage && <p role="status">{shellMessage}</p>}</details>
+          <p className="colophon">DropI · Drop Idea — a LOPIX sub-product</p>
+        </footer>
+      </main>
+    </div>
+    {confirm && <dialog className="sheet-dialog" aria-labelledby="signout-title" ref={el => { if (el && !el.open) el.showModal() }} onClose={() => setConfirm(false)}>
+      <h2 id="signout-title">Sign out?</h2>
+      <p>Pending drops stay on this device for this owner credential. Unsubmitted typing will be cleared.</p>
+      {notice && <p className="field-error" role="alert">{notice}</p>}
+      <div className="dialog-actions">
+        <button className="solid" onClick={signOut} disabled={busy}>{busy ? 'Signing out…' : 'Confirm sign out'}</button>
+        <button className="quiet" autoFocus disabled={busy} onClick={() => setConfirm(false)}>Stay signed in</button>
+      </div>
+    </dialog>}
   </div>
 }

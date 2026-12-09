@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { ApiError, errorMessage, login } from './api'
-import { Icon } from './Icon'
+import { Drip, Lockup } from './Icon'
 
-export function SignIn({ onLogin }: { onLogin: (csrf: string, credential: string) => void | Promise<void> }) {
+export function SignIn({ onLogin, notice }: { onLogin: (csrf: string, credential: string) => void | Promise<void>, notice?: string }) {
   const [secret, setSecret] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -19,18 +19,22 @@ export function SignIn({ onLogin }: { onLogin: (csrf: string, credential: string
       setBusy(false)
     }
   }
-  return <section className="login-card panel">
-    <div className="login-form">
-      <span className="icon-tile"><Icon name="lock" /></span>
-      <h2>Sign in to your workspace</h2>
-      <p>Use your owner credential to capture thoughts and open your private inbox.</p>
+  return <div className="gate">
+    <aside className="gate-brand">
+      <Lockup height={60} tone="ivory"/>
+      <p className="gate-line">Before it <em>slips</em> away.</p>
+      <p className="gate-sub">Drop Idea · A LOPIX sub-product</p>
+    </aside>
+    <main className="gate-form">
       <form onSubmit={submit}>
+        <h1>Sign in</h1>
+        <p className="lede">Use your owner credential to drop thoughts and open your private inbox.</p>
+        {notice && <p className="banner" role="alert">{notice}</p>}
         <label htmlFor="credential">Owner credential</label>
-        <input id="credential" type="password" autoComplete="current-password" value={secret} required onChange={e => setSecret(e.target.value)} />
-        {error && <p role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <Icon name="arrow" /></button>
+        <input id="credential" type="password" autoComplete="current-password" value={secret} required autoFocus onChange={e => setSecret(e.target.value)} />
+        {error && <p className="field-error" role="alert">{error}</p>}
+        <button className="drop-button wide" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}<Drip/></button>
       </form>
-    </div>
-    <div className="paper-art" aria-hidden="true"><div className="sheet back"/><div className="sheet front"><i/><b/><b/><b/></div></div>
-  </section>
+    </main>
+  </div>
 }

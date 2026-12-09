@@ -1,21 +1,31 @@
 const paths = {
-  capture: 'M5 19l4-1 11-11-3-3L6 15l-1 4Zm9-12 3 3',
-  inbox: 'M3 13l3-8h12l3 8v6H3v-6Zm0 0h5l2 3h4l2-3h5',
+  edit: 'M5 19l1-4L16.5 4.5a2 2 0 0 1 3 3L9 18l-4 1Zm9-12 3 3',
   lock: 'M6 10h12v10H6z M8 10V7a4 4 0 0 1 8 0v3',
   arrow: 'M4 12h15m-6-6 6 6-6 6',
   exit: 'M10 4H5v16h5m-1-8h12m-5-5 5 5-5 5',
-  check: 'm4 12 5 5L20 6',
-  clock: 'M12 5v7l4 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
-  copy: 'M8 8h12v13H8z M16 8V3H3v13h5',
+  check: 'm5 12.5 4.2 4.2L19 7',
+  clock: 'M12 7v5l3 2 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
+  alert: 'M12 8v5m0 3.5v.01 M10.3 4.2 2.8 17.5A2 2 0 0 0 4.5 20.5h15a2 2 0 0 0 1.7-3l-7.5-13.3a2 2 0 0 0-3.4 0Z',
+  copy: 'M9 9h11v11H9z M15 9V4H4v11h5',
+  trash: 'M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  retry: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
 }
-export function Icon({ name }: { name: keyof typeof paths }) {
-  return <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
+export function Icon({ name, size = 18 }: { name: keyof typeof paths | 'more', size?: number }) {
+  if (name === 'more') return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></svg>
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
 }
 
-export function Mark() {
-  return <svg aria-hidden="true" width="38" height="38" viewBox="0 0 40 40">
-    <rect width="40" height="40" rx="12" fill="#354c3c"/>
-    <path fill="#eff3d1" d="M11 22c0-6 8-13 17-15 1 8 3 16-3 22a8.3 8.3 0 0 1-14-7Z"/>
-    <path d="M11 33c2-7 6-13 12-19" stroke="#354c3c" strokeWidth="2" fill="none"/>
-  </svg>
+/** The supplied DropI teardrop, in its own colours. */
+export function Mark({ height = 40 }: { height?: number }) {
+  return <img className="mark" src="/dropi-mark.png" alt="" width={Math.round(height * 0.697)} height={height} decoding="async" />
+}
+
+/** Mark plus wordmark. Use the ivory art on forest backgrounds. */
+export function Lockup({ height = 40, tone = 'forest' }: { height?: number, tone?: 'forest' | 'ivory' }) {
+  return <img className="lockup" src={tone === 'ivory' ? '/dropi-lockup-ivory.png' : '/dropi-lockup.png'} alt="DropI" width={Math.round(height * 2.208)} height={height} decoding="async" />
+}
+
+/** Ink-coloured teardrop used inside controls. Tinted by `color` through a CSS mask. */
+export function Drip() {
+  return <span className="drip" aria-hidden="true" />
 }

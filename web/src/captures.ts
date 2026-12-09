@@ -45,3 +45,37 @@ const local = new Intl.DateTimeFormat('en-GB', {
 export function localTime(stamp: string) {
   return local.format(new Date(stamp))
 }
+
+// Presentation helpers. Display days follow the same Europe/Istanbul clock as every timestamp.
+const zone = 'Europe/Istanbul'
+const dayKeys = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' })
+const clock = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const weekday = new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'long' })
+const dateLong = new Intl.DateTimeFormat('en-GB', { timeZone: zone, day: 'numeric', month: 'long', year: 'numeric' })
+const fullStamp = new Intl.DateTimeFormat('en-GB', { timeZone: zone, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+
+export const dayOf = (stamp: string | number) => dayKeys.format(new Date(stamp))
+export const clockTime = (stamp: string) => clock.format(new Date(stamp))
+export const fullTime = (stamp: string) => fullStamp.format(new Date(stamp)) + ' Istanbul'
+
+export function dayHeading(stamp: string, now = Date.now()) {
+  const key = dayOf(stamp)
+  const title = key === dayOf(now) ? 'Today' : key === dayOf(now - 86400000) ? 'Yesterday' : weekday.format(new Date(stamp))
+  return { key, title, detail: dateLong.format(new Date(stamp)) }
+}
+
+export function sessionSpan<T extends Capture>(group: T[]) {
+  // Groups are newest first, so the last item opened the session.
+  const first = clockTime(group[group.length - 1].captured_at)
+  const last = clockTime(group[0].captured_at)
+  return first === last ? last : `${first}–${last}`
+}
+
+export function today(now = Date.now()) {
+  const date = new Date(now)
+  return {
+    day: new Intl.DateTimeFormat('en-GB', { timeZone: zone, day: 'numeric' }).format(date),
+    weekday: weekday.format(date),
+    month: new Intl.DateTimeFormat('en-GB', { timeZone: zone, month: 'long', year: 'numeric' }).format(date),
+  }
+}

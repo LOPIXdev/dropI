@@ -1,7 +1,18 @@
 package dev.lopix.dropi.wear
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.wear.compose.material3.ColorScheme
+import dev.lopix.dropi.wear.R
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -42,11 +53,22 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import dev.lopix.dropi.core.InputType
+
+// Black glass, moss-light accents and ivory text. Contrast stays above 7:1 for body text.
+private val watchColors = ColorScheme().copy(
+    primary = Color(0xFFA9C79A), onPrimary = Color(0xFF0F2217),
+    primaryContainer = Color(0xFFDDE7D2), onPrimaryContainer = Color(0xFF193824),
+    secondaryContainer = Color(0xFF1C3A28), onSecondaryContainer = Color(0xFFF5F3EB),
+    surfaceContainer = Color(0xFF14291B), onSurface = Color(0xFFF5F3EB), onSurfaceVariant = Color(0xFFB9C9B0),
+    outline = Color(0xFF7F9A72), error = Color(0xFFFFB4A4), onError = Color(0xFF3B0E06),
+)
+private val DropShape = RoundedCornerShape(topStart = 4.dp, topEnd = 32.dp, bottomEnd = 32.dp, bottomStart = 32.dp)
 
 @Composable
 internal fun WatchApp(workspace: WatchWorkspace, speak: () -> Unit, type: () -> Unit) {
@@ -69,7 +91,7 @@ internal fun WatchApp(workspace: WatchWorkspace, speak: () -> Unit, type: () -> 
         }
     }
 
-    MaterialTheme {
+    MaterialTheme(colorScheme = watchColors) {
         AppScaffold {
             when {
                 configuring -> ConnectionScreen(workspace, closeConnection)
@@ -87,7 +109,7 @@ private fun CaptureScreen(workspace: WatchWorkspace, speak: () -> Unit, type: ()
     var showPending by remember { mutableStateOf(false) }
     val active = workspace.activeInput
     WatchList {
-        item { WatchTitle("DropI") }
+        item { WatchTitle("DropI", mark = true) }
         workspace.notice?.let { notice -> item { NoticeText(notice) } }
         if (active == null) {
             item { PrimaryAction("Speak", speak, voice = true) }
@@ -159,7 +181,7 @@ private fun ReviewScreen(workspace: WatchWorkspace, review: WatchReview, connect
                 item { Transcript(review.text, "Display text") }
             }
             if (!validWatchText(review.text)) item { NoticeText(WatchNotice("Enter 1–10,000 characters.", true)) }
-            item { PrimaryAction("Save", workspace::saveReview, !workspace.busy && validWatchText(review.text)) }
+            item { PrimaryAction("Drop it", workspace::saveReview, !workspace.busy && validWatchText(review.text), drop = true) }
             if (workspace.url == null) item { SecondaryAction("Connection", !workspace.busy, connect) }
             item { SecondaryAction("Edit text", !workspace.busy) { editing = true } }
             if (review.text != review.raw) {
@@ -239,8 +261,17 @@ private fun WatchList(content: TransformingLazyColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun WatchTitle(title: String) {
-    Text(title, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+private fun WatchTitle(title: String, mark: Boolean = false) {
+    if (mark) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.dropi_mark_ivory), contentDescription = null, modifier = Modifier.height(24.dp).width(17.dp))
+            Text(title, Modifier.padding(start = 8.dp), fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleMedium)
+        }
+    } else {
+        Text(title, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontFamily = FontFamily.Serif,
+            style = MaterialTheme.typography.titleMedium)
+    }
 }
 
 @Composable
@@ -260,18 +291,19 @@ private fun NoticeText(notice: WatchNotice) {
 private fun Transcript(text: String, label: String? = null) {
     val style = MaterialTheme.typography.bodyLarge
     if (label == null) {
-        Text(text, Modifier.fillMaxWidth(), style = style)
+        Text(text, Modifier.fillMaxWidth(), style = style, fontFamily = FontFamily.Serif)
     } else {
         Column(Modifier.fillMaxWidth()) {
             Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-            Text(text, style = style)
+            Text(text, style = style, fontFamily = FontFamily.Serif)
         }
     }
 }
 
 @Composable
-private fun PrimaryAction(label: String, onClick: () -> Unit, enabled: Boolean = true, voice: Boolean = false) {
-    Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = if (voice) 60.dp else 48.dp),
+private fun PrimaryAction(label: String, onClick: () -> Unit, enabled: Boolean = true, voice: Boolean = false, drop: Boolean = false) {
+    Button(onClick = onClick, enabled = enabled, shape = if (voice || drop) DropShape else ButtonDefaults.shape,
+        modifier = Modifier.fillMaxWidth().heightIn(min = if (voice) 64.dp else 52.dp),
         label = { Text(label, style = if (voice) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium) })
 }
 

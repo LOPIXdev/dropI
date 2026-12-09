@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Scratch, View } from './App'
+import type { Scratch } from './App'
 import { errorMessage, requiresLogin } from './api'
-import { localTime, sessions, type RecordDrop } from './captures'
+import { sessions, type RecordDrop } from './captures'
 import { deleteDrop, editDrop, listDrops } from './records'
 import { Composer } from './Composer'
-import { Inbox, mergeInbox } from './Inbox'
+import { ArchiveHead, Inbox, Pool, mergeInbox } from './Inbox'
 import { Icon } from './Icon'
 import { readSession, type Session } from './session'
 import { useQueue } from './useQueue'
 
-type Props = { view: View, session: Session, scratch: Scratch, online: boolean, expire: () => void, goInbox: () => void }
-export function Workspace({ view, session, scratch, online, expire, goInbox }: Props) {
+type Props = { session: Session, scratch: Scratch, online: boolean, expire: () => void }
+export function Workspace({ session, scratch, online, expire }: Props) {
   const [drops, setDrops] = useState<RecordDrop[]>([])
   const [listState, setListState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [listError, setListError] = useState('')
   const [actionError, setActionError] = useState('')
+  const [composerAway, setComposerAway] = useState(false)
+  const [lingering, setLingering] = useState(false)
   const version = useRef(0)
+  const stage = useRef<HTMLDivElement>(null)
   const current = useCallback(() => readSession()?.generation === session.generation, [session])
   const fail = useCallback((cause: unknown) => {
     if (!current()) return
@@ -25,7 +28,7 @@ export function Workspace({ view, session, scratch, online, expire, goInbox }: P
   const refresh = useCallback(async () => {
     const run = ++version.current
     if (!navigator.onLine || !current()) return
-    setListState('loading')
+    // Keep what is on screen while a background refresh runs; only the first load shows a skeleton.
     try {
       const records = await listDrops()
       if (run === version.current && current()) { setDrops(records); setListState('ready'); setListError('') }
@@ -49,7 +52,15 @@ export function Workspace({ view, session, scratch, online, expire, goInbox }: P
       window.removeEventListener('pageshow', resume)
       window.removeEventListener('focus', resume)
     }
-  }, [refresh, view, online])
+  }, [refresh, online])
+  // A reachable composer matters more than anything below it: offer a way back once it scrolls away.
+  useEffect(() => {
+    const target = stage.current
+    if (!target || !('IntersectionObserver' in window)) return
+    const watcher = new IntersectionObserver(([entry]) => setComposerAway(!entry.isIntersecting), { threshold: 0 })
+    watcher.observe(target)
+    return () => watcher.disconnect()
+  }, [])
   const upsert = useCallback((item: RecordDrop) => {
     setDrops(current => [item, ...current.filter(other => other.id !== item.id)])
     setActionError('')
@@ -57,31 +68,50 @@ export function Workspace({ view, session, scratch, online, expire, goInbox }: P
   }, [refresh])
   const { pending, ready, syncing, retry, accept, discard } = useQueue(session, upsert, fail)
   const items = mergeInbox(drops, pending)
-  const latest = sessions(items)[0]?.[0]
+  // The row itself says Pending at once. The summary banner only joins in if delivery is not immediate, so a normal capture never shifts the page.
+  const waiting = pending.length > 0
+  useEffect(() => {
+    if (!waiting) { setLingering(false); return }
+    const timer = window.setTimeout(() => setLingering(true), 1600)
+    return () => window.clearTimeout(timer)
+  }, [waiting])
+  const text = sessions(items).flat().map(item => item.text).join('\n\n')
   function retryAll() {
     setActionError('')
     void retry()
     void refresh()
   }
+  function compose() {
+    const field = document.getElementById('thought') as HTMLTextAreaElement | null
+    field?.focus({ preventScroll: true })
+    window.scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }
+  const blocked = pending.some(row => row.blocked)
+  const loading = online && listState === 'loading'
   return <>
-    <div hidden={view !== 'Capture'}><Composer save={accept} scratch={scratch}/></div>
-    {(!online || pending.length > 0 || listError || actionError) && <div className="sync-note">
-      <div>{!online && <p>Offline · You can still save a thought. Server edits and deletes need a connection.</p>}
-        {pending.length > 0 && <p role="status">{pending.length} {pending.length === 1 ? 'drop' : 'drops'} saved on this device{pending.some(row => row.blocked) ? ' · Check your inbox for delivery issues.' : ' · Pending'}</p>}
+    <div ref={stage}><Composer save={accept} scratch={scratch}/></div>
+    {(!online || (waiting && (lingering || blocked)) || listError || actionError) && <div className={'notice' + (listError || actionError ? ' has-error' : !online || waiting ? ' attention' : '')}>
+      <div>{!online && <p>Offline · You can still drop a thought. Server edits and deletes need a connection.</p>}
+        {waiting && (lingering || blocked) && <p role="status">{pending.length} {pending.length === 1 ? 'drop' : 'drops'} saved on this device{blocked ? ' · Check your inbox for delivery issues.' : ' · Pending'}</p>}
         {(actionError || listError) && <p role="alert">{[actionError, listError].filter(Boolean).join(' ')}</p>}</div>
-      {online && <button onClick={retryAll} disabled={syncing}>{syncing ? 'Syncing…' : 'Retry sync'}</button>}
+      {online && <button className="quiet" onClick={retryAll} disabled={syncing}><Icon name="retry" size={16}/>{syncing ? 'Syncing…' : 'Retry sync'}</button>}
     </div>}
-    {view === 'Capture' && <div className="section-head"><h2>Latest drop</h2><button onClick={goInbox}>Open inbox <Icon name="arrow"/></button></div>}
-    {online && listState === 'loading' && <p role="status">Loading your inbox…</p>}
-    {online && listState === 'ready' && ready && !items.length && <section className="panel empty"><span className="icon-tile"><Icon name="inbox"/></span><div><h2>Your inbox is empty</h2><p>Your first saved thought will appear here.</p></div></section>}
-    {!online && ready && !items.length && <p>No pending drops on this device. Reconnect to load your inbox.</p>}
-    {view === 'Capture' && latest && <article className="panel latest"><time dateTime={latest.captured_at}>{localTime(latest.captured_at)} · Istanbul</time><span className="latest-state">{'local' in latest ? latest.local.blocked ? 'Needs attention' : 'Pending' : 'Synced'}</span><p className="drop-text">{latest.text}</p></article>}
-    <div hidden={view !== 'Inbox'}>{items.length > 0 && <Inbox drops={items} edits={scratch.edits} connected={online && listState !== 'error'} discard={discard} onError={fail} edit={async (item, text) => {
-      upsert(await editDrop(session.csrf, item, text))
-    }} remove={async item => {
-      await deleteDrop(session.csrf, item.id)
-      setDrops(current => current.filter(other => other.id !== item.id))
-      void refresh()
-    }}/>}</div>
+    <section className="archive" aria-labelledby="archive-title">
+      <ArchiveHead count={items.length} text={items.length > 0 ? text : undefined}/>
+      <div className="timeline">
+      <Pool/>
+      {loading && !items.length && <div className="skeleton" role="status" aria-label="Loading your inbox"><i/><i/><i/><span className="sr-only">Loading your inbox…</span></div>}
+      {online && listState === 'ready' && ready && !items.length && <div className="empty"><h3>Your inbox is empty</h3><p>Whatever you drop above lands here, newest first.</p></div>}
+      {!online && ready && !items.length && <div className="empty"><h3>Nothing waiting on this device</h3><p>Reconnect to load your inbox. You can still drop a thought.</p></div>}
+      {items.length > 0 && <Inbox drops={items} edits={scratch.edits} connected={online && listState !== 'error'} discard={discard} onError={fail} edit={async (item, value) => {
+        upsert(await editDrop(session.csrf, item, value))
+      }} remove={async item => {
+        await deleteDrop(session.csrf, item.id)
+        setDrops(current => current.filter(other => other.id !== item.id))
+        void refresh()
+      }}/>}
+      </div>
+    </section>
+    {composerAway && <button className="compose-fab" onClick={compose}><span className="drip" aria-hidden="true"/>Drop a thought</button>}
   </>
 }

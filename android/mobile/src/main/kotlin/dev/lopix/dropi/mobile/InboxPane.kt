@@ -1,6 +1,14 @@
 package dev.lopix.dropi.mobile
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,13 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,7 +56,7 @@ internal fun InboxPane(
     val sessions = remember(records) { inboxSessions(records.orEmpty()) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { SectionTitle("Inbox") }
+        item { SectionTitle("Your drops") }
         if (workspace.url == null) {
             if (!workspace.busy) item { Button(onClick = onConnect) { Text("Set up a connection") } }
         } else {
@@ -61,24 +66,39 @@ internal fun InboxPane(
             if (workspace.pending.isNotEmpty()) item { PendingDrops(workspace, copy) }
             if (records?.isEmpty() == true) item { Text("No synced drops yet.") }
         }
+        var previousDay: java.time.LocalDate? = null
         sessions.forEach { session ->
             val first = session.first()
-            item(key = "session-${first.id}") {
-                Text(displayTime(first.capturedAt), style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
-            }
-            items(session, key = { it.id.toString() }) { drop ->
-                OutlinedCard(
-                    onClick = { workspace.clearInboxError(); select(drop.id) },
-                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        RecordMetadata(drop)
-                        Text(drop.text, style = MaterialTheme.typography.bodyLarge, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            val heading = dayHeading(first.capturedAt)
+            if (heading.key != previousDay) {
+                previousDay = heading.key
+                item(key = "day-${heading.key}") {
+                    Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(heading.title, fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic,
+                            style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground)
+                        Text(heading.detail.uppercase(), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 5.dp))
                     }
                 }
+            }
+            if (session.size > 1) item(key = "session-${first.id}") {
+                Text("${clockTime(session.last().capturedAt)}–${clockTime(first.capturedAt)} · ${session.size} drops",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items(session, key = { it.id.toString() }) { drop ->
+                Column(Modifier.fillMaxWidth().clickable { workspace.clearInboxError(); select(drop.id) }.padding(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(clockTime(drop.capturedAt), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                        Text("${drop.source.label()} · ${if (drop.inputType == InputType.VOICE) "Voice" else "Text"}",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.weight(1f))
+                        StatusChip("Synced", synced = true)
+                    }
+                    Text(drop.text, fontFamily = FontFamily.Serif, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 27.sp),
+                        maxLines = 6, overflow = TextOverflow.Ellipsis)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
